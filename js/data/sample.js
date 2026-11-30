@@ -83,6 +83,33 @@ const TICKETS = [
   ['RP-R1', 'next', 'Ribbon chart of stock value on Stock Status', 26, { jira: 'RP-581' }],
 ];
 
+const STEPS = {
+  'SFL-14': `Run the cleanup in the **SQL editor** (claude_ro can't drop its own UAT policy), then press **I've done this**.
+
+1. Open Supabase → SQL editor → New query.
+2. Paste this and press **Run**:
+   \`\`\`sql
+   drop policy if exists uat_read on shared_finance_ledger.transactions;
+   delete from shared_finance_ledger.transactions where note = 'uat-month-end';
+   \`\`\`
+3. It should say \`DELETE 6\`. Anything else: screenshot it.
+
+| Check | Expected |
+|---|---|
+| Rows left with note \`uat-month-end\` | 0 |
+| Policy \`uat_read\` | gone |`,
+  'LST-7': `UAT on the phone, signed in as the **second account**.
+
+1. On the Mac, open the test app and copy an invite link for the list **Groceries**.
+2. On the phone, open the link in Safari.
+3. The list appears within a few seconds, without closing the app.
+
+| Device | Account | Expected |
+|---|---|---|
+| Mac | Google (live) | sends the invite |
+| Phone | Hotmail (test) | sees **Groceries** |`,
+};
+
 const BRIEFS = {
   'RLY-1': `## Goal
 One board where every Claude session records its work, replacing handoff and PROMPT files.
@@ -201,7 +228,7 @@ export function buildSample(now = Date.now()) {
     const t = {
       id: uuid(), project_id: p.id, seq, auto_key: auto, jira_key: x.jira || null, jira_url: x.jira ? p.jira_base + x.jira : null, display_key: x.jira || auto,
       type: x.type || 'dev', summary_plain: x.summary || null, summary_tech: x.tech || null, description: x.desc || null,
-      aliases: [], title, status, priority: 0, need: x.need || null, brief: BRIEFS[auto] || '',
+      aliases: [], title, status, priority: 0, need: x.need || null, steps: STEPS[auto] || null, brief: BRIEFS[auto] || '',
       next_step: x.next || null, parent_id: null, phase: x.phase ?? null, links: x.links || {},
       updated_by: 'claude:sample', session_ids: [], needs_wrapup: !!x.wrapup,
       archived_at: x.archived ? iso(hAgo - 1) : null, done_at: status === 'done' ? iso(hAgo) : null,

@@ -755,6 +755,35 @@ class Rly20(unittest.TestCase):
         self.assertIn("Technical summary of RLY-24 updated", out.getvalue())
         self.assertIn("set summary_tech = :'text'", relay.SQL_SUMMARY_TECH)
 
+    def test_steps_replace_from_stdin_clear_and_refuse_empty(self):
+        saved = sys.stdin
+        try:
+            sys.stdin = io.StringIO("1. Run this:\n   ```\n   relay doctor\n   ```\n\n")
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                calls = self.run_cmd(["steps"], {relay.SQL_STEPS: {"key": "RLY-27", "length": 40}})
+            self.assertEqual(calls[-1][0], relay.SQL_STEPS)
+            self.assertEqual(calls[-1][1]["steps"], "1. Run this:\n   ```\n   relay doctor\n   ```\n")
+            self.assertIn("Steps of RLY-27 updated", out.getvalue())
+            sys.stdin = io.StringIO("  \n")
+            self.assertRaises(relay.RelayError, self.run_cmd, ["steps"], {})
+        finally:
+            sys.stdin = saved
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            calls = self.run_cmd(["steps", "--clear"], {relay.SQL_STEPS: {"key": "RLY-27", "length": 0}})
+        self.assertEqual(calls[-1][1]["steps"], "")
+        self.assertIn("Steps of RLY-27 cleared", out.getvalue())
+        self.assertIn("set steps = nullif(:'steps', '')", relay.SQL_STEPS)
+
+    def test_get_prints_the_steps_above_the_brief(self):
+        d = {"ticket": {"key": "RLY-27", "title": "Steps", "status": "waiting", "project": "RLY", "need": "Run UAT",
+                        "project_name": "Relay", "brief": "## Goal\nClaude's plan", "steps": "1. Open the app\n"}}
+        out = relay.format_get(d)
+        self.assertIn("'steps', t.steps", relay.SQL_GET)
+        self.assertIn("## Waiting for me (Adam's steps; replace them with `relay steps`)\n1. Open the app\n", out)
+        self.assertLess(out.index("Open the app"), out.index("Claude's plan"))
+        d["ticket"]["steps"] = None
+        self.assertNotIn("## Waiting for me", relay.format_get(d))
+
     def test_get_prints_both_summaries(self):
         d = {"ticket": {"key": "RLY-24", "title": "Drafts", "status": "progress", "project": "RLY",
                         "project_name": "Relay", "summary_plain": "I fixed it.", "summary_tech": None}}
