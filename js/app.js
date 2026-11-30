@@ -24,6 +24,9 @@ const wide = () => matchMedia('(min-width:1101px)').matches;
 const load = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const save = (k, v) => { try { localStorage.setItem(k, v); } catch { /* storage blocked */ } };
 
+const TABS = ['steps', 'brief', 'attachments', 'sessions', 'files', 'links', 'activity'];
+const hasSteps = (t) => !!(t?.steps && t.steps.trim());
+
 const st = {
   view: 'list', nav: 'open', collapsed: { done: true }, folded: {}, sideOpen: false,
   openId: null, readOnly: false, live: 'connecting', user: null, offlineAt: null, booted: false,
@@ -50,7 +53,7 @@ const st = {
   } catch { /* bad JSON */ }
   st.rail = load('relay-rail-collapsed') === '1';
   const tab = load('relay-ticket-tab');
-  if (['brief', 'attachments', 'sessions', 'files', 'links', 'activity'].includes(tab)) st.tab = tab;
+  if (TABS.includes(tab)) st.tab = tab;
   const th = load('relay-theme');
   if (th === 'light' || th === 'dark') st.theme = th;
 }
@@ -1387,6 +1390,12 @@ function openTicket(id) {
   const was = st.openId;
   st.openId = id;
   st.sideOpen = false;
+  if (id !== was) {
+    // A waiting ticket with steps opens on them; any other ticket on the tab last picked.
+    const t = D.tby.get(id);
+    const saved = load('relay-ticket-tab');
+    st.tab = t.status === 'waiting' && hasSteps(t) ? 'steps' : TABS.includes(saved) ? saved : 'brief';
+  }
   if (!was || wide()) render();
   renderDrawer(true);
 }
@@ -1430,7 +1439,7 @@ function renderDrawer(fresh = false) {
   const prText = prPr ? (prPr.match(/\/pull\/(\d+)/) ? '#' + prPr.match(/\/pull\/(\d+)/)[1] : prPr.replace(/^PR\s*/i, '')) : '';
   const tab = st.tab;
   const atts = D.atts.get(x.id) || [];
-  const tabs = [['brief', isP ? 'Plan' : 'Brief', null], ['attachments', 'Attachments', atts.length + st.uploads.filter((u) => u.ticketId === x.id).length], ['sessions', 'Sessions', sessions.length], ['files', 'Files', allFiles.length], ['links', 'Links', docs.length + links.length], ['activity', 'Activity', null]];
+  const tabs = [['steps', 'Waiting for me', hasSteps(x) ? true : null], ['brief', isP ? 'Plan' : 'Brief', null], ['attachments', 'Attachments', atts.length + st.uploads.filter((u) => u.ticketId === x.id).length], ['sessions', 'Sessions', sessions.length], ['files', 'Files', allFiles.length], ['links', 'Links', docs.length + links.length], ['activity', 'Activity', null]];
   const panel = (id, html) => `<div class="tp" role="tabpanel" id="tp-${id}" aria-labelledby="tab-${id}" ${tab === id ? '' : 'hidden'}><div class="tp-h">${esc(tabs.find((t) => t[0] === id)[1])}</div>${html}</div>`;
   const nextStep = x.next_step && !(x.brief || '').includes(x.next_step) ? `<div class="nextstep"><div class="k">Next step</div><div class="mdl"><p>${esc(x.next_step)}</p></div></div>` : '';
   const updatedBy = isAdam(x.updated_by) ? 'you' : /^hook/.test(x.updated_by || '') ? 'a hook' : 'Claude';
@@ -1448,7 +1457,7 @@ function renderDrawer(fresh = false) {
    <div class="db">
     <h2 id="dtitle" class="dtitle" ${st.readOnly ? '' : 'tabindex="0" title="Rename"'}>${x.type === 'bug' ? bugMark() : ''}${esc(x.title)}</h2>
     ${x.needs_wrapup ? '<div><span class="flag">Closed without wrap-up</span></div>' : ''}
-    ${x.status === 'waiting' ? `<section class="wbox"><div style="flex:1;min-width:0"><div class="l">${sicon('waiting', 14)}What I need from you</div><p>${esc(x.need)}</p></div><div class="acts">${wk ? `<button class="btn ink" data-goto="${wk.id}">Open ${esc(disp(wk))}</button>` : `<button class="btn ink" id="d-did" ${ro}>I've done this</button><button class="btn chg" id="d-need" ${ro}>Change</button>`}</div></section>` : ''}
+    ${x.status === 'waiting' ? `<section class="wbox"><div style="flex:1;min-width:0"><div class="l">${sicon('waiting', 14)}What I need from you</div><p>${esc(x.need)}</p>${hasSteps(x) ? '<button class="wlink" id="d-steps">See the steps</button>' : ''}</div><div class="acts">${wk ? `<button class="btn ink" data-goto="${wk.id}">Open ${esc(disp(wk))}</button>` : `<button class="btn ink" id="d-did" ${ro}>I've done this</button><button class="btn chg" id="d-need" ${ro}>Change</button>`}</div></section>` : ''}
     ${descSection(x)}
     <div class="props">
       <dl>
@@ -1469,7 +1478,8 @@ function renderDrawer(fresh = false) {
     ${launchRow(x)}
     ${isP ? `<div class="phl"><div class="ph-h">Phases<span class="prog"><span class="bar4"><i style="width:${Math.round((kdone / kids.length) * 100)}%"></i></span><span class="mono">${kdone}/${kids.length}</span></span></div><div class="rows">${kids.map((c) => row(c, { phase: true })).join('')}</div><button class="btn ghost add" id="d-addphase" ${ro}>${I_PLUS}Add phase</button></div>` : ''}
     <div>
-      <div class="tabs" role="tablist" aria-label="Ticket detail">${tabs.map(([id, label, n]) => `<button class="tab" role="tab" id="tab-${id}" aria-controls="tp-${id}" aria-selected="${tab === id}" tabindex="${tab === id ? 0 : -1}" data-tab="${id}">${label}${n ? `<span class="c">${n}</span>` : ''}</button>`).join('')}</div>
+      <div class="tabs" role="tablist" aria-label="Ticket detail">${tabs.map(([id, label, n]) => `<button class="tab" role="tab" id="tab-${id}" aria-controls="tp-${id}" aria-selected="${tab === id}" tabindex="${tab === id ? 0 : -1}" data-tab="${id}">${label}${n === true ? '<span class="wdot" aria-hidden="true"></span><span class="sr"> (has steps)</span>' : n ? `<span class="c">${n}</span>` : ''}</button>`).join('')}</div>
+      ${panel('steps', hasSteps(x) ? `<div class="mdl steps">${renderMarkdown(x.steps, { copyInline: true })}</div>` : '<div class="empty-t">Nothing for you to do here. When Claude needs you, the steps land in this tab.</div>')}
       ${panel('brief', (x.brief && x.brief.trim() ? `<div class="mdl">${renderMarkdown(x.brief)}</div>` : `<div class="empty-t">No ${isP ? 'plan' : 'brief'} yet. Claude writes it when a session picks this ticket up.</div>`) + nextStep)}
       ${panel('attachments', attPanel(x, atts))}
       ${panel('sessions', isP && !sessions.length ? '<div class="empty-t">Sessions are logged on each phase.</div>' : sessions.length ? `<ol class="sess">${sessions.slice().reverse().map((s) => `<li><div class="h"><span>${ago(s.ended_at || s.started_at)} · ${esc(s.machine || 'Session')}</span><span>${esc(CLOSED_BY[s.closed_by] || (s.ended_at ? '' : 'In progress'))}</span></div>${s.summary ? `<div>${esc(s.summary)}</div>` : ''}${s.open_items ? `<div class="open">Left open: ${esc(s.open_items)}</div>` : ''}${(s.prs || []).length || (s.commits || []).length ? `<div class="open mono" style="font-size:11.5px">${esc([...(s.prs || []).map((v) => 'PR ' + v), ...(s.commits || []).map((c) => c.slice(0, 7))].join(' · '))}</div>` : ''}</li>`).join('')}</ol>` : '<div class="empty-t">No sessions yet.</div>')}
@@ -1484,6 +1494,7 @@ function renderDrawer(fresh = false) {
   const on = (id, ev, fn) => { const el = $(id); if (el) el[ev] = fn; };
   on('d-did', 'onclick', () => didThis(x));
   on('d-need', 'onclick', () => changeNeed(x));
+  on('d-steps', 'onclick', () => { $('tab-steps')?.click(); $('tp-steps')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); });
   on('d-addphase', 'onclick', () => addPhase(x));
   on('d-status', 'onclick', (e) => openMenu(e.currentTarget, STATUSES.map((s) => ({ label: s.name, icon: sicon(s.id), checked: s.id === x.status, run: () => setStatus(x, s.id) }))));
   on('d-type', 'onclick', (e) => openMenu(e.currentTarget, TYPES.map((ty) => ({ label: ty.name, icon: ty.id === 'bug' ? I_BUG : I_CODE, cls: ty.id === 'bug' ? 'bugc' : '', checked: ty.id === (x.type || 'dev'), run: () => setType(x, ty.id) }))));
@@ -1821,6 +1832,16 @@ function bindProjectDrag(host, write) {
   };
 }
 
+// A code block's Copy button says "Copied" for a moment; the toast says what was copied.
+function copyCode(btn, text, msg) {
+  copy(text, msg, btn.classList.contains('md-cp') ? btn.parentElement.querySelector('code') : btn);
+  btn.classList.add('done');
+  const label = btn.querySelector('span');
+  if (label) label.textContent = 'Copied';
+  clearTimeout(btn._t);
+  btn._t = setTimeout(() => { btn.classList.remove('done'); if (label) label.textContent = 'Copy'; }, 1600);
+}
+
 function copy(text, msg, selectEl) {
   const fallback = () => {
     if (selectEl) {
@@ -1870,6 +1891,10 @@ function bindShell() {
   });
   document.addEventListener('click', (e) => {
     const t = e.target;
+    const cp = t.closest('.md-cp');
+    if (cp) { copyCode(cp, cp.parentElement.querySelector('code').textContent, 'Code copied'); return; }
+    const ci = t.closest('.md-ci');
+    if (ci) { copyCode(ci, ci.textContent, 'Copied ' + (ci.textContent.length > 40 ? ci.textContent.slice(0, 40) + '…' : ci.textContent)); return; }
     if (t.closest('#retry')) { boot(); return; }
     if (t.closest('#signin')) { signIn(); return; }
     if (t.closest('#gate #signout')) { signOut(); return; }

@@ -432,7 +432,7 @@ def psql_quote(v):
 
 
 # What each psql variable is called on the command line, for error messages.
-FIELD_LABELS = {"title": "the title", "brief": "the brief", "need": "--need", "next": "--next-step",
+FIELD_LABELS = {"title": "the title", "brief": "the brief", "steps": "the steps", "need": "--need", "next": "--next-step",
                 "body": "the note", "summary": "--summary", "open": "--open-items", "name": "--name",
                 "url": "the URL", "label": "--label", "path": "the path", "q": "the search text"}
 
@@ -868,7 +868,7 @@ select json_build_object(
                from relay.tickets o, t where t.jira_key is not null and o.jira_key = t.jira_key and o.id <> t.id),
   'ticket', (select json_build_object('id', t.id, 'key', t.display_key, 'auto_key', t.auto_key,
                'jira_key', t.jira_key, 'jira_url', t.jira_url, 'aliases', t.aliases, 'title', t.title,
-               'status', t.status, 'priority', t.priority, 'need', t.need, 'brief', t.brief,
+               'status', t.status, 'priority', t.priority, 'need', t.need, 'brief', t.brief, 'steps', t.steps,
                'type', t.type, 'summary_plain', t.summary_plain, 'summary_tech', t.summary_tech, 'description', t.description,
                'next_step', t.next_step, 'phase', t.phase, 'links', t.links, 'updated_by', t.updated_by,
                'needs_wrapup', t.needs_wrapup, 'session_ids', t.session_ids,
@@ -1089,6 +1089,14 @@ SQL_SUMMARY_TECH = """
 update relay.tickets set summary_tech = :'text', updated_by = :'by'
  where id = :'tid'::uuid
 returning json_build_object('key', display_key, 'length', length(summary_tech))
+"""
+
+# Adam's steps: what he has to do on the ticket, in markdown. The app shows them in the
+# ticket's "Waiting for me" tab, with a copy button on each code block. Empty text clears them.
+SQL_STEPS = """
+update relay.tickets set steps = nullif(:'steps', ''), updated_by = :'by'
+ where id = :'tid'::uuid
+returning json_build_object('key', display_key, 'length', coalesce(length(steps), 0))
 """
 
 SQL_BRIEF = """
@@ -1517,6 +1525,10 @@ def format_get(d, all_sessions=False):
             if p.get("archived"):
                 line += " (archived)"
             out.append(line)
+    if (t.get("steps") or "").strip():
+        out.append("")
+        out.append("## Waiting for me (Adam's steps; replace them with `relay steps`)")
+        out.append(t["steps"].strip())
     out.append("")
     out.append("## %s" % ("Plan" if t.get("children") else "Brief"))
     out.append(t.get("brief") or "(empty: write one with `relay brief`)")
@@ -1799,6 +1811,25 @@ def cmd_brief(args):
     v.update({"tid": t["id"], "brief": text.strip() + "\n", "next": args.next_step or ""})
     r = q(SQL_BRIEF, v)
     print("Brief of %s updated (%d characters)." % (r["key"], r["length"]))
+
+
+def cmd_steps(args):
+    sid = session_id(args)
+    t = target(args, sid)
+    if args.clear:
+        text = ""
+    else:
+        text = sys.stdin.read().strip()
+        if not text:
+            raise RelayError("steps: pipe Adam's steps in on stdin, or pass --clear")
+        text += "\n"
+    v = common_vars(sid)
+    v.update({"tid": t["id"], "steps": text})
+    r = q(SQL_STEPS, v)
+    if args.clear:
+        print("Steps of %s cleared." % r["key"])
+    else:
+        print("Steps of %s updated (%d characters): Adam sees them in the Waiting for me tab." % (r["key"], r["length"]))
 
 
 def cmd_type(args):
@@ -2943,6 +2974,9 @@ def build_parser():
     sp = add("brief", cmd_brief, "Replace the ticket's brief with stdin.")
     sp.add_argument("--key")
     sp.add_argument("--next-step")
+    sp = add("steps", cmd_steps, "Replace Adam's steps (the Waiting for me tab) with stdin, in markdown; --clear empties them.")
+    sp.add_argument("--key")
+    sp.add_argument("--clear", action="store_true", help="remove the steps")
     sp = add("session", cmd_session, "Post (or add to) this session's entry on the ticket.")
     sp.add_argument("--key")
     sp.add_argument("--summary", help="what this session did (- reads stdin)")

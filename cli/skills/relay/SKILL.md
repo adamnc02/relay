@@ -60,6 +60,13 @@ Waiting for Adam, and any ticket **closed without wrap-up** into your context.
 - **Decisions go in the brief and the commit message**, not in repo docs (those state facts only).
   Rewrite the brief whenever the plan changes: `relay brief < file` or `relay brief <<'EOF' … EOF`
   (it replaces the whole brief, so start from the current one).
+- **Adam's steps go in `relay steps`, never in the brief.** Anything he has to do (UAT steps, a
+  command or SQL to run, a dashboard click-path, the work-laptop block) is markdown piped to
+  `relay steps <<'EOF' … EOF`; it replaces the last set, and `relay steps --clear` empties it.
+  The app shows it in the ticket's **Waiting for me** tab, which a waiting ticket opens on. Put
+  every command, SQL block or snippet in a fenced code block (each gets a Copy button), one
+  numbered step per action, and tables where they help (they render). The need stays the one
+  line on the card; the steps are the detail behind it.
 - **Notes from Adam** arrive on their own: a hook adds them to your context after a tool call (at
   most every 30 s) or with his next message. When one arrives, act on it, and say so if it changes
   the plan. `relay notes` checks by hand.
@@ -93,7 +100,7 @@ The end-of-phase handoff is five writes, then a status:
    has to do is asked of them directly ("could you confirm which codes are tour operators?").
    Each replaces the last one, so write it as where things stand now.
 5. **Status**: `relay wait "the one-line need from Adam"` when something needs him (UAT, a
-   dashboard step, a decision); `relay later --next-step "…"` when it's parked; `relay done`
+   dashboard step, a decision), with the full instructions in `relay steps` first; `relay later --next-step "…"` when it's parked; `relay done`
    when finished. At the end of the session `/close`, `/close later` or `/close wait` does the
    session entry and the status in one step.
 
@@ -111,6 +118,7 @@ Then tell Adam the kickoff for the next session: **`Continue KEY.`** (the phase'
 | `relay summary TEXT…\|- [--tech] [--key K]` | Replace the plain-English (or, with `--tech`, the technical) summary the app's Draft update reads. Written as Adam, to the reader |
 | `relay attach KEY` | Attach this session to a ticket (the last one attached is the current one) |
 | `relay brief [--key K] [--next-step S]` | Replace the brief with stdin |
+| `relay steps [--key K] [--clear]` | Replace Adam's steps (the Waiting for me tab) with stdin, in markdown; `--clear` empties them |
 | `relay session [--key K] --summary S [--open-items O] [--commit SHA]… [--pr URL]…` | Add to this session's entry |
 | `relay note TEXT…\|-` | Add a note |
 | `relay status S [--need N]`, `relay wait NEED…`, `relay later [--next-step S]`, `relay done` | Set the status (not on a parent) |
@@ -129,7 +137,7 @@ Then tell Adam the kickoff for the next session: **`Continue KEY.`** (the phase'
 Every command takes `--key KEY` to act on a ticket other than the current one, and `--session ID`
 outside Claude Code. `create`, `project create`, `move`, `jira` and `delete` take `--dry-run`: every
 check runs, nothing is saved. Use it to find out why a write fails, never a throwaway ticket.
-Any text works in briefs, needs and notes, en dashes included.
+Any text works in briefs, steps, needs and notes, en dashes included.
 
 ## Rules the database enforces
 

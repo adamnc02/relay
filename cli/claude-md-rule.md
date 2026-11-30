@@ -16,6 +16,9 @@ is `~/.claude/relay/bin/relay`, and the `relay` skill has the details.
 - **At each phase end**, update the brief (`relay brief`), the plain-English summary
   (`relay summary`) and post a session entry (`relay session`), then set the status: wait (with the one-line need), later or done. Decisions
   go in the brief and the commit message. Repo docs state facts only.
+- **Anything Adam has to do** (UAT steps, a command or SQL to run, the work-laptop block) goes in
+  `relay steps`, his Waiting for me tab, not in the brief. Code goes in fenced blocks: each gets
+  a Copy button.
 - **Files outside git**: change them with Write/Edit, or log a shell change with `relay file PATH`.
 - **The kickoff is `Continue KEY.`** It loads the ticket's brief, sessions, files and docs.
 - When a "closed without wrap-up" ticket for this folder shows up at session start, raise it first.

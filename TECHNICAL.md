@@ -10,7 +10,7 @@ app.css               tokens (light + dark), the floating canvas, components, ph
 js/app.js             UI: rail, list, board, ticket panel, menus, search, dialogs, actions, auth gate, boot, sync
 js/store.js           in-memory tables + the offline snapshot
 js/model.js           statuses, types, rollup rule, 14-day rule, Jira parsing, project labels, labels
-js/markdown.js        safe markdown subset for briefs
+js/markdown.js        safe markdown subset for briefs, descriptions and steps
 js/icons.js           Handoff mark, status glyphs, UI icons
 js/skills.js          the Skills popover's rows (from cli/skills/*/SKILL.md)
 js/config.js          Supabase URL + publishable key (public), schema, redirect target, VAPID public key
@@ -234,7 +234,7 @@ The banner (`#pushbar`) shows the notification's title and body, **Open** (when 
 
 ## Markdown
 
-Briefs are rendered by `js/markdown.js`. All text is HTML-escaped first; the renderer then produces only headings, paragraphs, bullet and numbered lists, fenced code, inline code, bold, italic and links. Links are kept only for `http:`, `https:` and `mailto:`, and open in a new tab with `rel="noopener noreferrer"`. Link URLs in `links` jsonb follow the same rule.
+Briefs are rendered by `js/markdown.js`. All text is HTML-escaped first; the renderer then produces only headings, paragraphs, bullet and numbered lists, fenced code, pipe tables, inline code, bold, italic and links. A table needs a header row and a `|---|` delimiter row with the same number of cells (`:---:` and `---:` align a column); a `|` inside a code span or written `\|` stays in its cell. A numbered list split by a fenced block carries on counting (`<ol start>`). Every fenced block gets a **Copy** button (`.md-cp`); with `{ copyInline: true }` (the Waiting for me tab) inline code is a `.md-ci` button that copies its text. One delegated click listener in `app.js` handles both, so the renderer stays a pure string function. Links are kept only for `http:`, `https:` and `mailto:`, and open in a new tab with `rel="noopener noreferrer"`. Link URLs in `links` jsonb follow the same rule.
 
 ## Filing a ticket
 

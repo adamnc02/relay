@@ -40,7 +40,9 @@ The CLI is `~/.claude/relay/bin/relay`. The argument after `/close` picks the ou
 
    - **later**: also pass `--next-step "…"`, the first thing the next session should do.
    - **wait**: pass `--need "…"`, one line saying what Adam has to do or decide. If he didn't
-     give one after `/close wait`, ask him for it, then run the command.
+     give one after `/close wait`, ask him for it, then run the command. When doing it takes
+     more than that line (steps, a command, SQL), write them with `relay steps` first: they
+     show in the ticket's Waiting for me tab, with a Copy button on each code block.
    - Anything still open goes in `--open-items "…"`.
    - `close` sweeps git for shell-changed files and sends the file queue first, and it clears the
      "closed without wrap-up" flag. For a parent ticket the status is left alone (it rolls up from
