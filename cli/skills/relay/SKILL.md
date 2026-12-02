@@ -101,10 +101,24 @@ The end-of-phase handoff is five writes, then a status:
    Each replaces the last one, so write it as where things stand now.
 5. **Status**: `relay wait "the one-line need from Adam"` when something needs him (UAT, a
    dashboard step, a decision), with the full instructions in `relay steps` first; `relay later --next-step "…"` when it's parked; `relay done`
-   when finished. At the end of the session `/close`, `/close later` or `/close wait` does the
-   session entry and the status in one step.
+   when finished. At the end of the session `/close`, `/close later`, `/close wait` or `/close keep`
+   does the session entry and the status in one step.
+
+**Every ticket you changed ends with a status or a close.** When the session ends, each ticket it
+changed (a brief, note, summary, steps, file, rename…) since attaching it is flagged "Closed
+without wrap-up" unless a status command or `relay close` ran on it afterwards. When Adam says to
+leave a ticket as it is, run `relay close keep` (or `relay wait` again with the same need): doing
+nothing is what gets it flagged. Moving a ticket to Done always clears the flag.
 
 Then tell Adam the kickoff for the next session: **`Continue KEY.`** (the phase's own key).
+
+## The board is yours to edit
+
+Claude keeps the whole board in order, not just the current ticket: rename a ticket with a typo
+(`relay rename`), put a ticket under a parent or take it out (`relay parent`), renumber a phase,
+remove a stale doc, and rename, recolour, regroup or archive projects and groups. Only the
+description is Adam's own. Filing a ticket into a different project or Jira, and creating a
+project, still wait for Adam to ask.
 
 ## Commands
 
@@ -122,12 +136,16 @@ Then tell Adam the kickoff for the next session: **`Continue KEY.`** (the phase'
 | `relay session [--key K] --summary S [--open-items O] [--commit SHA]… [--pr URL]…` | Add to this session's entry |
 | `relay note TEXT…\|-` | Add a note |
 | `relay status S [--need N]`, `relay wait NEED…`, `relay later [--next-step S]`, `relay done` | Set the status (not on a parent) |
-| `relay close done\|later\|wait [--summary S] [--need N] [--next-step S] [--open-items O] [--commit]… [--pr]…` | What /close runs: sweep, flush, session entry with closed_by, status |
+| `relay close done\|later\|wait\|keep [--summary S] [--need N] [--next-step S] [--open-items O] [--commit]… [--pr]…` | What /close runs: sweep, flush, session entry with closed_by, status (`keep` leaves it) |
+| `relay rename TITLE…` | Rename the ticket |
+| `relay parent KEY [--phase N]`, `relay parent --none` | Make the ticket a phase of KEY (same project; the next phase number unless `--phase`), renumber it, or take it out |
 | `relay archive [--undo]` | Hide the ticket now (or bring it back) |
 | `relay delete KEY [--yes]` | Delete a ticket you created by mistake (no phases, under 24 hours old); otherwise archive |
-| `relay project list`, `relay project create KEY --name N [--kind app\|jira] [--path DIR]…`, `relay project path KEY DIR [--remove]` | Projects (create and change only when Adam asks) |
+| `relay project list`, `relay project create KEY --name N [--kind app\|jira] [--path DIR]…`, `relay project path KEY DIR [--remove]` | Projects (create and folders only when Adam asks) |
+| `relay project rename KEY --name N`, `relay project colour KEY --colour #HEX`, `relay project archive KEY [--undo]`, `relay project group KEY [--group NAME] [--sort N]` | Rename, recolour, archive or move a project in the rail |
+| `relay group list`, `relay group create NAME [--sort N]`, `relay group update NAME [--name NEW] [--sort N]`, `relay group delete NAME` | The rail's sections (delete only an empty one) |
 | `relay move PROJECT`, `relay jira URL\|KEY`, `relay jira --remove` | File the ticket into a project or link it to a Jira issue (only when Adam asks). Several tickets may share one Jira issue |
-| `relay link NAME [URL]`, `relay doc PATH [--label L]` | Links (empty URL removes one) and reference docs |
+| `relay link NAME [URL]`, `relay doc PATH [--label L] [--remove]` | Links (empty URL removes one) and reference docs |
 | `relay attachment [KEY] [NAME\|N…] [--list] [--out DIR]` | Download the ticket's attachments (all, or by name, part of a name or number) to `<temp>/relay-attachments/KEY/` and print the paths to read. Claude can't upload or delete them |
 | `relay file PATH… [--kind shell]` | Log files changed outside Write/Edit and outside git |
 | `relay notes` | Adam's unseen notes on the attached tickets (marks them seen) |

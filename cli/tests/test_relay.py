@@ -130,19 +130,69 @@ class Queue(TempHome):
         self.assertEqual([t["key"] for t in st["tickets"]], ["K-2", "K-1"])
         self.assertEqual(relay.current_ticket(st)["key"], "K-1")
 
-    def test_attach_after_close_reopens_session(self):
-        # /close on one ticket, then attach another: the window closing without
-        # /close must still flag the new ticket.
+    def test_legacy_state_keeps_the_old_rule(self):
+        # State written by 1.5.0 (no "v"): the last attached ticket, unless relay close ran.
+        st = {"tickets": [{"id": "A", "key": "K-1"}, {"id": "B", "key": "K-2"}]}
+        self.assertEqual([t["key"] for t in relay.wrap_candidates(st)], ["K-2"])
+        st["closed"] = True
+        self.assertEqual(relay.wrap_candidates(st), [])
+
+    def test_attach_alone_flags_nothing(self):
         relay.remember("s2", {"id": "A", "key": "K-1"})
-        relay.update_state("s2", lambda s: s.update({"closed": True, "closed_at": 1.0}))
-        jobs = [("1", {"type": "session_end", "session": "s2"})]
+        self.assertEqual(relay.wrap_candidates(relay.load_state("s2")), [])
+        jobs = [("1", {"type": "session_end", "session": "s2", "queued_at": time.time()})]
         self.assertEqual(relay.plan_flush(jobs, {"s2": relay.load_state("s2")})[1], [])
-        relay.remember("s2", {"id": "B", "key": "K-2"})
-        st = relay.load_state("s2")
+
+    def test_only_changed_and_unsettled_tickets_are_flagged(self):
+        # A session that works on several tickets: one closed, one moved by a
+        # status command, one changed and left, one only looked at.
+        for k in ("A", "B", "C", "D"):
+            relay.remember("s3", {"id": k, "key": "K-" + k})
+        relay.touch("s3", {"id": "A", "key": "K-A"}, wrapped=True)   # relay close
+        relay.touch("s3", {"id": "B", "key": "K-B"})                 # a brief…
+        relay.touch("s3", {"id": "B", "key": "K-B"}, wrapped=True)   # …then relay wait
+        relay.touch("s3", {"id": "C", "key": "K-C"})                 # a note, nothing settled
+        relay.touch("s3", {"id": "A", "key": "K-A"})                 # a write after /close
+        st = relay.load_state("s3")
+        self.assertEqual([t["key"] for t in relay.wrap_candidates(st)], ["K-C"])
+        jobs = [("1", {"type": "session_end", "session": "s3", "queued_at": time.time()})]
+        self.assertEqual([n for n, _, _ in relay.plan_flush(jobs, {"s3": st})[1]], ["1"])
+
+    def test_reattach_after_settling_is_a_clean_slate(self):
+        relay.remember("s4", {"id": "A", "key": "K-1"})
+        relay.touch("s4", {"id": "A", "key": "K-1"}, wrapped=True)
+        relay.remember("s4", {"id": "A", "key": "K-1"})
+        self.assertEqual(relay.wrap_candidates(relay.load_state("s4")), [])
+        relay.touch("s4", {"id": "A", "key": "K-1"})
+        self.assertEqual([t["key"] for t in relay.wrap_candidates(relay.load_state("s4"))], ["K-1"])
+
+    def test_attach_after_close_flags_the_new_ticket_once_changed(self):
+        relay.remember("s5", {"id": "A", "key": "K-1"})
+        relay.touch("s5", {"id": "A", "key": "K-1"}, wrapped=True)
+        relay.remember("s5", {"id": "B", "key": "K-2"})
+        relay.touch("s5", {"id": "B", "key": "K-2"})
+        self.assertEqual([t["key"] for t in relay.wrap_candidates(relay.load_state("s5"))], ["K-2"])
+
+    def test_old_closed_flag_is_dropped_on_attach(self):
+        relay.update_state("s6", lambda s: s.update({"tickets": [{"id": "A", "key": "K-1"}], "closed": True}))
+        relay.remember("s6", {"id": "B", "key": "K-2"})
+        st = relay.load_state("s6")
         self.assertNotIn("closed", st)
-        self.assertNotIn("closed_at", st)
-        ends = relay.plan_flush(jobs, {"s2": st})[1]
-        self.assertEqual([(n, relay.current_ticket(s)["key"]) for n, s, _ in ends], [("1", "K-2")])
+        self.assertEqual(st["v"], 2)
+
+    def test_file_changes_queued_before_attach_count(self):
+        relay.enqueue({"type": "file", "session": "s7", "path": "/x", "kind": "edit"})
+        relay.remember("s7", {"id": "A", "key": "K-1"})
+        self.assertEqual([t["key"] for t in relay.wrap_candidates(relay.load_state("s7"))], ["K-1"])
+
+    def test_a_session_that_came_back_drops_its_queued_end(self):
+        relay.remember("s8", {"id": "A", "key": "K-1"})
+        relay.touch("s8", {"id": "A", "key": "K-1"})
+        t0 = time.time()
+        jobs = [("1", {"type": "session_end", "session": "s8", "queued_at": t0})]
+        relay.update_state("s8", lambda s: s.update({"active_at": t0 + 5}))
+        files, ends, drop = relay.plan_flush(jobs, {"s8": relay.load_state("s8")})
+        self.assertEqual((ends, drop), ([], ["1"]))
 
 
 def sh(cwd, *cmd):
@@ -933,3 +983,177 @@ class PsqlVariables(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Rly28(TempHome):
+    """RLY-28: wrap-up (status commands settle a ticket, close keep, resume) and board edits."""
+
+    T = {"id": "00000000-0000-0000-0000-000000000028", "key": "RLY-28"}
+
+    def run_cmd(self, argv, results, full=None):
+        calls = []
+
+        def fake_q(sql, v=None, timeout=None, dry_run=False):
+            calls.append((sql, dict(v or {})))
+            r = results.get(sql)
+            return r(v) if callable(r) else r
+        saved = relay.q, relay.target, relay.full_target, relay.session_id, relay.resolve, relay.flush, relay.do_sweep
+        relay.q = fake_q
+        relay.target = lambda args, sid: dict(self.T)
+        relay.full_target = lambda args, sid: dict(full or self.T)
+        relay.session_id = lambda args: "s1"
+        relay.flush = lambda raise_errors=False: (0, 0)
+        relay.do_sweep = lambda sid: []
+        try:
+            args = relay.build_parser().parse_args(argv)
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                args.fn(args)
+        finally:
+            (relay.q, relay.target, relay.full_target, relay.session_id, relay.resolve, relay.flush,
+             relay.do_sweep) = saved
+        return calls, out.getvalue()
+
+    def test_parse(self):
+        p = relay.build_parser()
+        self.assertEqual(p.parse_args(["rename", "Closed", "without", "wrap-up"]).title, ["Closed", "without", "wrap-up"])
+        a = p.parse_args(["parent", "RLY-1", "--phase", "3", "--key", "RLY-9"])
+        self.assertEqual((a.parent, a.phase, a.key, a.none), ("RLY-1", 3, "RLY-9", False))
+        self.assertTrue(p.parse_args(["parent", "--none"]).none)
+        self.assertEqual(p.parse_args(["close", "keep"]).how, "keep")
+        self.assertTrue(p.parse_args(["doc", "/x.md", "--remove"]).remove)
+        a = p.parse_args(["project", "group", "PAT", "--group", "Work", "--sort", "30"])
+        self.assertEqual((a.action, a.pkey, a.group, a.sort), ("group", "PAT", "Work", 30))
+        a = p.parse_args(["group", "update", "Apps", "--name", "My apps"])
+        self.assertEqual((a.action, a.group, a.name), ("update", "Apps", "My apps"))
+
+    def test_status_commands_clear_the_flag_and_settle_the_ticket(self):
+        self.assertIn("needs_wrapup = false", relay.SQL_STATUS)
+        calls, out = self.run_cmd(["done"], {relay.SQL_STATUS: {"key": "RLY-28", "status": "done", "parent": False}})
+        self.assertEqual(calls[-1][1]["status"], "done")
+        st = relay.load_state("s1")
+        self.assertIn(self.T["id"], st["wrapped"])
+        self.assertEqual(relay.wrap_candidates(st), [])
+
+    def test_a_parent_refused_is_not_settled(self):
+        self.assertRaises(relay.RelayError, self.run_cmd, ["done"], {relay.SQL_STATUS: {"key": "RLY-1", "parent": True}})
+        self.assertNotIn("wrapped", relay.load_state("s1"))
+
+    def test_writes_mark_the_ticket_changed(self):
+        self.run_cmd(["note", "hello"], {relay.SQL_NOTE: {"at": "now"}})
+        self.assertEqual([t["key"] for t in relay.wrap_candidates(relay.load_state("s1"))], ["RLY-28"])
+
+    def test_close_keep_leaves_the_status(self):
+        calls, out = self.run_cmd(["close", "keep", "--summary", "Talked it through."],
+                                  {relay.SQL_CLOSE: {"key": "RLY-28", "status": "waiting", "parent": False, "session": 1}})
+        v = calls[-1][1]
+        self.assertEqual((v["status"], v["closed_by"]), ("", "close-keep"))
+        self.assertIn("RLY-28 stays Waiting for me", out)
+        self.assertEqual(relay.wrap_candidates(relay.load_state("s1")), [])
+
+    def test_flush_flags_every_unsettled_ticket_and_remembers_them(self):
+        relay.remember("s9", {"id": "A", "key": "K-1"})
+        relay.touch("s9", {"id": "A", "key": "K-1"})
+        relay.touch("s9", {"id": "B", "key": "K-2"})
+        relay.touch("s9", {"id": "C", "key": "K-3"}, wrapped=True)
+        relay.enqueue({"type": "session_end", "session": "s9", "reason": "other", "last_message": "bye"})
+        sent = []
+        saved = relay.q
+        relay.q = lambda sql, v=None, timeout=None, dry_run=False: (sent.append((sql, dict(v))), {"flagged": ["A"]})[1]
+        try:
+            relay.flush()
+        finally:
+            relay.q = saved
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][0], relay.SQL_SESSION_END)
+        self.assertEqual(sent[0][1]["tids"], "{A,B}")
+        self.assertIn("status <> 'done'", relay.SQL_SESSION_END)
+        st = relay.load_state("s9")
+        self.assertEqual((st["flagged"], st["ended"]), (["A"], True))
+
+    def test_resume_takes_back_its_flag(self):
+        relay.update_state("s10", lambda s: s.update({"flagged": ["A"], "ended": True}))
+        sent = []
+        saved = relay.q
+        relay.q = lambda sql, v=None, timeout=None, dry_run=False: sent.append((sql, dict(v))) or {}
+        try:
+            relay.resume("s10")
+            relay.resume("s10")
+        finally:
+            relay.q = saved
+        self.assertEqual([(sql, v["tids"]) for sql, v in sent], [(relay.SQL_RESUME, "{A}")])
+        st = relay.load_state("s10")
+        self.assertNotIn("flagged", st)
+        self.assertNotIn("ended", st)
+        self.assertIn("active_at", st)
+
+    def test_rename(self):
+        calls, out = self.run_cmd(["rename", "Closed", "without", "wrap-up"],
+                                  {relay.SQL_RENAME: {"key": "RLY-28", "title": "Closed without wrap-up"}})
+        self.assertEqual(calls[-1][1]["title"], "Closed without wrap-up")
+        self.assertIn('RLY-28 is now "Closed without wrap-up"', out)
+        self.assertRaises(relay.RelayError, self.run_cmd, ["rename", " "], {})
+
+    def test_parent_sets_and_refuses(self):
+        tick = dict(self.T, project_id="P1", parent_id=None, children=0)
+        parent = {"id": "PID", "key": "RLY-1", "project_id": "P1", "parent_id": None}
+        relay_resolve = relay.resolve
+        try:
+            relay.resolve = lambda k: dict(parent)
+            calls, out = self.run_cmd(["parent", "RLY-1"], {relay.SQL_PARENT: {"key": "RLY-28", "phase": 4, "parent": "RLY-1"}},
+                                      full=tick)
+            self.assertEqual((calls[-1][1]["pid"], calls[-1][1]["phase"]), ("PID", ""))
+            self.assertIn("RLY-28 is now phase 4 of RLY-1", out)
+            relay.resolve = lambda k: dict(parent, project_id="P2")
+            self.assertRaises(relay.RelayError, self.run_cmd, ["parent", "RLY-1"], {}, full=tick)
+            relay.resolve = lambda k: dict(parent, parent_id="X")
+            self.assertRaises(relay.RelayError, self.run_cmd, ["parent", "RLY-1"], {}, full=tick)
+            relay.resolve = lambda k: dict(parent)
+            self.assertRaises(relay.RelayError, self.run_cmd, ["parent", "RLY-1"], {}, full=dict(tick, children=2))
+            self.assertRaises(relay.RelayError, self.run_cmd, ["parent"], {}, full=tick)
+        finally:
+            relay.resolve = relay_resolve
+        calls, out = self.run_cmd(["parent", "--none"], {relay.SQL_PARENT: {"key": "RLY-28", "phase": None}},
+                                  full=dict(tick, parent_id="PID"))
+        self.assertEqual(calls[-1][1]["pid"], "")
+        calls, out = self.run_cmd(["parent", "--none"], {}, full=tick)
+        self.assertEqual(calls, [])
+
+    def test_project_edits(self):
+        projects = [{"id": "1", "key": "PAT", "name": "PBI", "paths": [], "kind": "app", "colour": "#111111"}]
+        groups = [{"id": "g1", "name": "Work", "sort": 10, "projects": ["PAT"]}]
+        res = {relay.SQL_PROJECTS: projects, relay.SQL_GROUPS: groups,
+               relay.SQL_PROJECT_UPDATE: lambda v: {"key": "PAT", "name": v["name"] or "PBI", "colour": v["colour"] or "#111111",
+                                                    "archived": v["archived"] == "1", "sort": 10, "group": "Work"}}
+        calls, _ = self.run_cmd(["project", "rename", "pat", "--name", "PBI Toolkit"], res)
+        self.assertEqual(calls[-1][1]["name"], "PBI Toolkit")
+        calls, _ = self.run_cmd(["project", "colour", "PAT", "--colour", "#a1b2c3"], res)
+        self.assertEqual(calls[-1][1]["colour"], "#A1B2C3")
+        self.assertRaises(relay.RelayError, self.run_cmd, ["project", "colour", "PAT", "--colour", "red"], res)
+        calls, _ = self.run_cmd(["project", "archive", "PAT", "--undo"], res)
+        self.assertEqual(calls[-1][1]["archived"], "0")
+        calls, _ = self.run_cmd(["project", "group", "PAT", "--group", "work", "--sort", "20"], res)
+        self.assertEqual((calls[-1][1]["gid"], calls[-1][1]["sort"]), ("g1", "20"))
+
+    def test_groups(self):
+        groups = [{"id": "g1", "name": "Work", "sort": 10, "projects": ["PAT"]},
+                  {"id": "g2", "name": "Spare", "sort": 20, "projects": []}]
+        res = {relay.SQL_GROUPS: groups, relay.SQL_GROUP_DELETE: {"name": "Spare"},
+               relay.SQL_GROUP_UPDATE: {"name": "Personal", "sort": 5}, relay.SQL_GROUP_CREATE: {"name": "New", "sort": 30}}
+        calls, out = self.run_cmd(["group", "delete", "spare"], res)
+        self.assertEqual(calls[-1][1]["gid"], "g2")
+        self.assertRaises(relay.RelayError, self.run_cmd, ["group", "delete", "Work"], res)
+        calls, _ = self.run_cmd(["group", "update", "Work", "--name", "Personal", "--sort", "5"], res)
+        self.assertEqual((calls[-1][1]["name"], calls[-1][1]["sort"]), ("Personal", "5"))
+        calls, _ = self.run_cmd(["group", "create", "New"], res)
+        self.assertEqual(calls[-1][1]["sort"], "")
+        self.assertRaises(relay.RelayError, self.run_cmd, ["group", "update", "Nope", "--sort", "1"], res)
+
+    def test_doc_remove(self):
+        calls, out = self.run_cmd(["doc", "/tmp/a.md", "--remove"], {relay.SQL_DOC_REMOVE: {"removed": 1}})
+        self.assertEqual(calls[-1][0], relay.SQL_DOC_REMOVE)
+        self.assertIn("removed from RLY-28", out)
+
+    def test_new_project_colour_skips_used_ones(self):
+        self.assertIn("'colour', p.colour", relay.SQL_PROJECTS)
+        used = [{"colour": c} for c in relay.APP_COLOURS[:2]]
+        self.assertEqual(relay.project_colour(used, "app"), relay.APP_COLOURS[2])

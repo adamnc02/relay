@@ -22,5 +22,9 @@ is `~/.claude/relay/bin/relay`, and the `relay` skill has the details.
 - **Files outside git**: change them with Write/Edit, or log a shell change with `relay file PATH`.
 - **The kickoff is `Continue KEY.`** It loads the ticket's brief, sessions, files and docs.
 - When a "closed without wrap-up" ticket for this folder shows up at session start, raise it first.
-- Finish a session with `/close`, `/close later` or `/close wait`. If `/close` runs some other skill
-  (an organisation one), use `/relay-close`; `/relay-tickets` likewise stands in for `/relay`.
+- **Every ticket you changed ends with a status command or a close**, or it's flagged "Closed
+  without wrap-up" when the session ends. "Leave it as it is" is `relay close keep`.
+- **The board is yours to keep tidy**: rename (`relay rename`), set a parent (`relay parent`),
+  regroup and rename projects. Only the description is Adam's.
+- Finish a session with `/close`, `/close later`, `/close wait` or `/close keep`. If `/close` runs some
+  other skill (an organisation one), use `/relay-close`; `/relay-tickets` likewise stands in for `/relay`.
