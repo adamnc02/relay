@@ -16,7 +16,7 @@ Relay is a single-user projects board: a grouped list and a kanban board of tick
 - **Search or jump to…** (also `/` or `Cmd`/`Ctrl`+`K`): a search box over the page. It matches Relay IDs, Jira IDs, old IDs (aliases) and titles; arrow keys move through the results and Enter opens one. Enter on an exact ID opens that ticket. Pasting a Jira issue URL and pressing Enter opens or creates that ticket in its Jira project.
 - **Waiting for me**, **All tickets** and **Archived**. Every count in the rail is of open tickets (not Done, not archived), except Archived, which counts what that view shows.
 - The projects, in sections you arrange yourself (**Projects and groups**, below). Each section folds; a folded section still shows the project you're viewing. The pencil beside a section's heading opens Projects and groups. The **Inbox** is always last, on its own.
-- **Skills** (also the `?` key): the commands a Claude Code session answers to (`Continue KEY.`, `/relay`, `/close`, `/close later`, `/close wait`), each with a Copy button. The `/close wait` row shows a ready-to-send example built from the open ticket's need (or the latest one), and its Copy button copies that.
+- **Skills** (also the `?` key): the commands a Claude Code session answers to (`Continue KEY.`, `/relay`, `/close`, `/close later`, `/close wait`, `/close keep`), each with a Copy button. The `/close wait` row shows a ready-to-send example built from the open ticket's need (or the latest one), and its Copy button copies that.
 - **Notifications** (see below), then your name, the running version ("v19") and a **…** menu: **Appearance** (Light, Dark or System, remembered on the device), **Projects and groups**, **Notifications** and **Sign out**.
 
 On a phone the rail stays open while you choose views, so the screen changes behind it; close it with the menu button at its top or by tapping outside it.
@@ -25,7 +25,7 @@ On a phone the rail stays open while you choose views, so the screen changes beh
 - **List**: the tickets **Waiting for me** come first, as cards with the need, **I've done this** (moves the ticket to In progress and logs a note) and **Change**; on a phone the cards scroll sideways. Then the other tickets in collapsible groups by status (In progress, Testing, Up next, Backlog, Done). A parent shows its phases nested under it, with a progress bar. A bug has a bug icon before its title.
 - **Board** has one column per status: Backlog, Up next, In progress, Waiting for me, Testing, Done. Each column but Waiting and Done has a **+** that makes a ticket already in that status. Phases appear as their own cards; a parent has no card of its own. A card whose ticket has a Claude session running shows "Session live". On a computer a card can be dragged between columns. All six columns fit on a 1280px-wide screen with the rail open. On a phone the columns stack.
 - **Pull to refresh**: on a touch screen, pull the List or Board down from the top to reload everything and reconnect live updates. In the Home Screen app this is the only way to refresh.
-- A ticket whose last session ended without `/close` is flagged "Closed without wrap-up".
+- A ticket that a Claude session changed and left without a status change or `/close` is flagged "Closed without wrap-up" when the session ends. A session that is resumed takes its flag back, and moving a ticket to Done always clears it.
 - Done tickets leave the board 14 days after they were done. Archived tickets leave it at once.
 
 **The ticket panel** opens from any card, row or search result:

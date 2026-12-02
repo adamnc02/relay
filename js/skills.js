@@ -18,6 +18,7 @@ export const SKILL_GROUPS = [
       { cmd: '/close', desc: 'Mark it Done, with a two-line summary' },
       { cmd: '/close later', desc: 'Park it in Up next; Claude writes the next step' },
       { cmd: '/close wait <need>', desc: 'Move it to Waiting for me with the one-line need', example: true },
+      { cmd: '/close keep', desc: 'Leave the status as it is; still logs the session' },
     ],
   },
 ];

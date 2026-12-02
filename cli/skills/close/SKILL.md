@@ -1,6 +1,6 @@
 ---
 name: close
-description: Wrap up this session's Relay ticket. Handles "/close" (mark it Done), "/close later" (park it in Up next with the next step) and "/close wait" (move it to Waiting for me with the one-line need). Use when Adam types /close, /close later or /close wait, or asks to close, park or wrap up the ticket.
+description: Wrap up this session's Relay ticket. Handles "/close" (mark it Done), "/close later" (park it in Up next with the next step), "/close wait" (move it to Waiting for me with the one-line need) and "/close keep" (leave the status as it is). Use when Adam types /close, /close later, /close wait or /close keep, or asks to close, park, leave or wrap up the ticket.
 ---
 
 # /close: wrap up the session's ticket in one step
@@ -12,6 +12,12 @@ The CLI is `~/.claude/relay/bin/relay`. The argument after `/close` picks the ou
 | `/close` | `relay close done` | Done |
 | `/close later` | `relay close later --next-step "…"` | Up next, with the brief's next step updated |
 | `/close wait [need]` | `relay close wait --need "…"` | Waiting for me, with the need |
+| `/close keep` | `relay close keep` | Where it already is (Adam said to leave it as it is) |
+
+**Whatever Adam decides about the ticket, end with one of these** (or a status command,
+`relay done`, `relay wait`, `relay later`, which also count as wrapping it up). A ticket the
+session changed and left without one is flagged "Closed without wrap-up" when the session ends.
+"Leave it where it is" is `relay close keep`, not nothing.
 
 ## Steps
 
@@ -43,6 +49,7 @@ The CLI is `~/.claude/relay/bin/relay`. The argument after `/close` picks the ou
      give one after `/close wait`, ask him for it, then run the command. When doing it takes
      more than that line (steps, a command, SQL), write them with `relay steps` first: they
      show in the ticket's Waiting for me tab, with a Copy button on each code block.
+   - **keep**: nothing else; the status and need stay as they are.
    - Anything still open goes in `--open-items "…"`.
    - `close` sweeps git for shell-changed files and sends the file queue first, and it clears the
      "closed without wrap-up" flag. For a parent ticket the status is left alone (it rolls up from

@@ -189,23 +189,27 @@ database), or a parent ticket's `status`/`need` (rolled up from its children by 
 | `find TEXT… [--all] [--project KEY]` | IDs, aliases and Jira keys exactly; title and brief by substring. Board tickets only unless `--all` |
 | `get KEY [--all] [--peek]` | Adam's description (his own words; the database refuses Claude writing it), then the brief; the last 3 sessions (`--all`: every one); files grouped by repo or folder; attachments (name, size, type, when added); docs; links; recent activity. A parent shows its plan and every phase's status, and a phase shows its parent's plan and its siblings. Inside a session it marks Adam's unseen notes on the ticket (and its parent) as seen and prints them first, unless `--peek` |
 | `create TITLE [--project K] [--parent K] [--phase N] [--status S] [--need N] [--brief TEXT\|-] [--next-step S] [--type dev\|bug] [--no-attach] [--dry-run]` | Inserts a ticket (status `progress` by default; type `dev` unless `--type bug`). The project is `--project` (passed when the session knows the project), else the parent's, else the working folder's, else `INB`. `--parent` without `--phase` takes the parent's next phase number. Attaches it to the session unless `--no-attach`. `--dry-run` reports the ID it would get and saves nothing |
-| `attach KEY` | Records session → ticket locally, appends the session ID to `tickets.session_ids`, inserts the `sessions` row, clears `needs_wrapup`, snapshots the ticket's project repos, and flushes the queue |
+| `attach KEY` | Records session → ticket locally, appends the session ID to `tickets.session_ids`, inserts the `sessions` row, clears `needs_wrapup`, snapshots the ticket's project repos, and flushes the queue. Re-attaching a ticket the session had settled starts it afresh (see Wrap-up) |
 | `brief [--key K] [--next-step S]` | Replaces the brief with stdin |
 | `type dev\|bug [--key K]` | Sets the ticket's type (`tickets.type`). The app marks a bug with a bug icon |
 | `summary TEXT…\|- [--tech] [--key K]` | Replaces `tickets.summary_plain`: two to four plain-English sentences (the issue, what's been done, what happens next) that the app's Draft update turns into a Non-technical email or Teams message. With `--tech`, replaces `tickets.summary_tech` instead: two to five sentences for a technical reader (the issue, the cause, what changed, what's next) behind the Technical drafts. Both are written in Adam's voice ("I", "we"), never about him. Refuses empty text |
 | `session [--key K] --summary S [--open-items O] [--commit SHA]… [--pr URL]…` | Upserts this session's row: the summary is appended, open items replaced, commits and PRs merged |
 | `note TEXT…\|-` | Inserts an `events` note with actor `claude:<session-id>` |
-| `status S [--need N] [--next-step S]`, `wait NEED…`, `later [--next-step S]`, `done` | Sets the status. Leaving `waiting` clears `need` |
-| `close done\|later\|wait [--summary S] [--need N] [--next-step S] [--open-items O] [--commit]… [--pr]…` | Sweeps, flushes, upserts the session row with `ended_at` and `closed_by` (`close`, `close-later`, `close-wait`), sets the status (not on a parent), clears `needs_wrapup`, and marks the session closed locally |
+| `status S [--need N] [--next-step S]`, `wait NEED…`, `later [--next-step S]`, `done` | Sets the status and clears `needs_wrapup`. Leaving `waiting` clears `need`. Settles the ticket for this session (see Wrap-up) |
+| `close done\|later\|wait\|keep [--summary S] [--need N] [--next-step S] [--open-items O] [--commit]… [--pr]…` | Sweeps, flushes, upserts the session row with `ended_at` and `closed_by` (`close`, `close-later`, `close-wait`, `close-keep`), sets the status (not on a parent; `keep` leaves status and need as they are), clears `needs_wrapup`, and settles the ticket for this session |
+| `rename TITLE… [--key K]` | Sets the ticket's title |
+| `parent KEY [--phase N] [--key K]`, `parent --none` | Makes the ticket a phase of KEY, with the parent's next phase number unless `--phase`; with the same parent and `--phase`, renumbers it; `--none` takes it out. Logs a `parent` event as the app does. Refused before writing: a parent that is itself a phase, a parent in another project, the ticket itself, a ticket with phases of its own. The rollup is the database's |
 | `archive [--undo]` | Sets or clears `archived_at` and logs an `archive` event |
 | `delete KEY [--yes] [--dry-run]` | Deletes a ticket created by mistake through `relay.delete_ticket()`: only one with no phases, created under 24 hours ago (anything else is archived). Without `--yes` it says what would go. Its notes, sessions, files and docs go with it |
-| `project list` | Every project: key, name, kind, folders |
+| `project list` | Every project: key, name, kind, colour, group, folders |
+| `project rename KEY --name N`, `project colour KEY --colour #HEX`, `project archive KEY [--undo]`, `project group KEY [--group NAME] [--sort N]` | Renames, recolours (`#RGB` or `#RRGGBB`, stored in capitals), archives or unarchives a project, or moves it to another rail group and/or sets its `sort` |
+| `group list`, `group create NAME [--sort N]`, `group update NAME [--name NEW] [--sort N]`, `group delete NAME` | The project groups (rail sections), by name (case-insensitive) or id. `create` without `--sort` goes last. `delete` takes only a group with no projects, through `relay.delete_group()` |
 | `project create KEY --name N [--kind app\|jira] [--path DIR]… [--jira-base URL] [--dry-run]` | Inserts a project. The key is 2 to 10 capitals or digits, starting with a letter. An app project takes the first unused app colour (as the app does), a Jira project `#64748B`. A folder already claimed by another project is refused. Only when Adam asks |
 | `project path KEY DIR [--remove]` | Adds (or removes) one of the project's folders |
 | `move PROJECT [--key K] [--dry-run]` | Moves the ticket, with its phases, into another project: it is re-keyed there, keeps its old ID as an alias, and an `id` event is logged. A phase moves only with its parent; a Jira-linked ticket only into a Jira project. Only when Adam asks |
 | `jira URL\|KEY [--key K] [--dry-run]`, `jira --remove` | Links the ticket to a Jira issue, as the app does: the Jira project (`jiraProjectKey` of the prefix) is created if missing, with `jira_base` from the URL, and the ticket moves into it with its phases. Only tickets in a Jira project or the Inbox take a link. Several tickets may link one issue; the output names the others. A bare key gets its URL from the project's `jira_base`. Only when Adam asks |
 | `link NAME [URL]` | Sets `links[NAME]` (an empty URL removes it) and logs a `link` event |
-| `doc PATH [--label L]` | Upserts `ticket_docs` |
+| `doc PATH [--label L]`, `doc PATH --remove` | Upserts `ticket_docs`; `--remove` deletes the row through `relay.remove_doc()` |
 | `attachment [KEY] [NAME\|N…] [--key K] [--list] [--out DIR]` | Downloads the ticket's attachments (default: all; or by exact name, part of a name, or 1-based number) to `--out` or `<temp>/relay-attachments/KEY/`, and prints each path. For each file it mints a one-time grant (`relay.attachment_grant`, as claude_relay), POSTs it to the `relay-files` Edge Function with the project's publishable key, and downloads the 120-second signed URL it returns (to `NAME.part`, renamed when complete). `--list` lists them, numbered. Needs the network to `nxekrfdagkdwhjuunsrl.supabase.co` on 443 as well as the pooler on 5432 |
 | `file PATH… [--kind shell\|write\|edit]` | Logs files now through `relay.log_file` (default kind `shell`) |
 | `notes [--key K]` | Adam's unseen notes (actor `adam`, kind `note`, `seen_at` null) on the attached tickets: sets `seen_at` and prints them |
@@ -227,19 +231,43 @@ Installed into `~/.claude/settings.json` as shell-form commands
 
 | Event | Matcher | Entry | Time box (settings timeout) | Network | What it does |
 |---|---|---|---|---|---|
-| SessionStart | all | `hook session-start` | 4.5 s (10 s) | 1 query | Prints `additionalContext`: the context below. Writes `RELAY_SESSION_ID` to `CLAUDE_ENV_FILE`. Starts the background worker to snapshot the repos and flush the queue |
+| SessionStart | all | `hook session-start` | 4.5 s (10 s) | 1 query (2 when resuming a flagged session) | Prints `additionalContext`: the context below. Writes `RELAY_SESSION_ID` to `CLAUDE_ENV_FILE`. Starts the background worker to snapshot the repos and flush the queue |
 | PostToolUse | `Write\|Edit\|NotebookEdit` | `hook file` | 1.5 s (5 s) | none | Appends one job to the queue (path, `write` for Write, `edit` for Edit/NotebookEdit, session, time) and the path to the session's `.paths` file. Skips files under the session's scratchpad |
 | PostToolUse | `*` | `hook post-tool` | 4 s (10 s) | ≤ 2 queries, at most every 30 s | If the session has a ticket: unseen notes as `additionalContext` (shown to Claude next to the tool result), then snapshots any new repo the session edited and flushes the queue |
 | UserPromptSubmit | — | `hook prompt` | 6 s (10 s) | ≤ 3 queries | Unseen notes as `additionalContext`. A prompt starting `Continue KEY` also attaches KEY and injects its `get` output (marking its notes seen) |
-| SessionEnd | all | `hook session-end` | 1 s (10 s) | none | If the session has a ticket and wasn't closed with `relay close` since it last attached one: queues a session-end job holding the last assistant message from the transcript. Starts the background worker to sweep and flush |
+| SessionEnd | all | `hook session-end` | 1 s (10 s) | none | If the session has attached a ticket: queues a session-end job holding the last assistant message from the transcript. Starts the background worker to sweep and flush, which decides what to flag (Wrap-up) |
 
 The background worker (`hook bg`) runs fully detached (`start_new_session`), with a 60 s time box,
 so it outlives the hook and the session, including `claude -p`.
 
-The session-end job sets `needs_wrapup = true` (`updated_by = 'hook:session-end'`), adds a note
-with actor `hook:session-end` ("Session … ended without /close (reason). Last message: …", up to
-4,000 characters), and upserts the session row with `ended_at` and `closed_by = 'session-end'`. It
-never changes the status.
+### Wrap-up ("Closed without wrap-up")
+
+The session's state records which tickets it **changed** and which it **settled**:
+
+- **Changed** (`touched`): any write to the ticket by `create`, `note`, `brief`, `steps`, `type`,
+  `summary`, `session`, `link`, `doc`, `rename`, `parent`, `archive`, `file`, a status command or
+  `close`; a Write/Edit/NotebookEdit while it is the current ticket (the file hook); a sweep that
+  finds shell changes; file changes queued before any ticket was attached (counted for the first
+  ticket attached). Attaching or reading a ticket is not a change.
+- **Settled** (`wrapped`): a status command (`status`, `wait`, `later`, `done`) or `close` (any of
+  `done`, `later`, `wait`, `keep`) ran on it. Re-attaching a settled ticket starts it afresh.
+
+When the session ends, the session-end job flags every ticket that was changed and not settled:
+`needs_wrapup = true` (`updated_by = 'hook:session-end'`) on those that aren't done or archived,
+one note each with actor `hook:session-end` ("Session … ended without /close (reason). Last
+message: …", up to 4,000 characters), and the session row upserted with `ended_at` and
+`closed_by = 'session-end'`. It never changes the status. A session with nothing to flag sends
+nothing. The database keeps a done ticket unflagged whoever writes it (`tickets_b_wrapup_rule`).
+
+**Resumed sessions.** The desktop app ends a session it suspends and later resumes the same
+session ID. The flushed job's ticket IDs are kept as `flagged`; the next SessionStart,
+UserPromptSubmit or PostToolUse hook of that session clears `needs_wrapup` on them and reopens
+their session rows (`ended_at` and `closed_by` back to null), so the tickets are unflagged while the
+session is live and flagged again if it ends unsettled. Those hooks also stamp `active_at`, and a
+session-end job queued before it is dropped unsent.
+
+State written by 1.5.0 (no `v`) keeps the old rule until the session attaches a ticket: the last
+attached ticket is flagged unless `relay close` ran.
 
 **Context** (SessionStart, `relay context`): the project the working folder matches (an entry in
 `~/.claude/relay/paths.json`, else the longest `projects.paths` prefix on whole path components; a linked git worktree also matches through its
@@ -269,7 +297,7 @@ characters (Claude Code's limit is 10,000).
 | `bin/relay` | The installed CLI |
 | `bin/hooks.json` | The installed hook list (`relay doctor` checks settings.json against it) |
 | `paths.json` | Optional: this machine's folder prefix → project key overrides |
-| `sessions/<id>.json` | Session → tickets (the last is current), cwd, `closed` (set by `relay close`, cleared by `attach` and `create`), `ended`, and the git snapshot per repo |
+| `sessions/<id>.json` | Session → tickets (the last is current), cwd, `v` (2), `touched` and `wrapped` (Wrap-up), `flagged` (tickets its last end flagged), `active_at`, `ended`, and the git snapshot per repo |
 | `sessions/<id>.paths` | Paths the session changed with Write/Edit/NotebookEdit (the sweep skips them) |
 | `sessions/<id>.check` | mtime = the last note check (set in the future while backing off) |
 | `sessions/<id>.lock` | flock for read-modify-write of the state file |

@@ -36,7 +36,7 @@ else:
 # Windows: child processes (psql, git) get no console window of their own.
 NO_WINDOW = {"creationflags": 0x08000000} if IS_WIN else {}  # CREATE_NO_WINDOW
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 
 CONNINFO_DEFAULT = ("host=aws-0-eu-central-1.pooler.supabase.com port=5432 dbname=postgres "
                     "user=claude_relay.nxekrfdagkdwhjuunsrl sslmode=require")
@@ -265,6 +265,35 @@ def current_ticket(st):
     return tickets[-1] if tickets else None
 
 
+def touch(sid, t, wrapped=False):
+    """Record that this session changed ticket t; with wrapped, that it also
+    settled it (set its status, or closed it with relay close). The SessionEnd
+    hook flags only tickets the session changed and didn't settle since it
+    last attached them (wrap_candidates)."""
+    if not sid or not t or not t.get("id"):
+        return None
+
+    def put(s):
+        s["v"] = 2
+        touched = s.setdefault("touched", {})
+        touched[t["id"]] = t.get("key") or touched.get(t["id"]) or ""
+        if wrapped:
+            s.setdefault("wrapped", {})[t["id"]] = time.time()
+    return update_state(sid, put)
+
+
+def wrap_candidates(st):
+    """The tickets a session's end flags "Closed without wrap-up": [{id, key}].
+
+    State written before 1.6.0 (no "v") keeps the old rule: the last attached
+    ticket, unless relay close ran after it was attached."""
+    if st.get("v") != 2:
+        cur = current_ticket(st)
+        return [cur] if cur and not st.get("closed") else []
+    wrapped = st.get("wrapped") or {}
+    return [{"id": i, "key": k} for i, k in sorted((st.get("touched") or {}).items()) if i not in wrapped]
+
+
 def paths_file(sid):
     return os.path.join(sdir("sessions"), safe_sid(sid) + ".paths")
 
@@ -372,7 +401,7 @@ def plan_flush(jobs, states, now=None):
             elif st.get("ended") or now - job.get("queued_at", now) > UNATTACHED_TTL:
                 drop.append(name)
         elif job.get("type") == "session_end":
-            if cur and not st.get("closed"):
+            if wrap_candidates(st) and st.get("active_at", 0) <= job.get("queued_at", 0):
                 ends.append((name, st, job))
             else:
                 drop.append(name)
@@ -947,7 +976,80 @@ SQL_RESOLVE_ID = SQL_RESOLVE.replace("where " + RESOLVE, "where t.id = :'tid'::u
 
 SQL_PROJECTS = """
 select coalesce(json_agg(json_build_object('id', p.id, 'key', p.key, 'name', p.name, 'paths', p.paths,
-  'archived', p.archived, 'kind', p.kind) order by p.sort, p.key), '[]') from relay.projects p
+  'archived', p.archived, 'kind', p.kind, 'colour', p.colour, 'sort', p.sort, 'group_id', p.group_id,
+  'group', g.name) order by p.sort, p.key), '[]')
+  from relay.projects p left join relay.project_groups g on g.id = p.group_id
+"""
+
+SQL_PROJECT_UPDATE = """
+update relay.projects
+   set name = coalesce(nullif(:'name', ''), name),
+       colour = coalesce(nullif(:'colour', ''), colour),
+       archived = case when :'archived' = '' then archived else :'archived' = '1' end,
+       group_id = coalesce(nullif(:'gid', '')::uuid, group_id),
+       sort = coalesce(nullif(:'sort', '')::int, sort)
+ where key = :'pkey'
+returning json_build_object('key', key, 'name', name, 'colour', colour, 'archived', archived, 'sort', sort,
+  'group', (select g.name from relay.project_groups g where g.id = group_id))
+"""
+
+SQL_GROUPS = """
+select coalesce(json_agg(json_build_object('id', g.id, 'name', g.name, 'sort', g.sort, 'default_kind', g.default_kind,
+  'projects', (select coalesce(json_agg(p.key order by p.sort, p.key), '[]') from relay.projects p where p.group_id = g.id))
+  order by g.sort, g.name), '[]') from relay.project_groups g
+"""
+
+SQL_GROUP_CREATE = """
+insert into relay.project_groups (name, sort)
+values (:'name', coalesce(nullif(:'sort', '')::int, (select coalesce(max(sort), 0) + 10 from relay.project_groups)))
+returning json_build_object('id', id, 'name', name, 'sort', sort)
+"""
+
+SQL_GROUP_UPDATE = """
+update relay.project_groups
+   set name = coalesce(nullif(:'name', ''), name), sort = coalesce(nullif(:'sort', '')::int, sort)
+ where id = :'gid'::uuid
+returning json_build_object('id', id, 'name', name, 'sort', sort)
+"""
+
+SQL_GROUP_DELETE = "select relay.delete_group(:'gid'::uuid)"
+
+SQL_RENAME = """
+update relay.tickets set title = :'title', updated_by = :'by' where id = :'tid'::uuid
+returning json_build_object('key', display_key, 'title', title)
+"""
+
+# Puts a ticket under a parent as one of its phases (the parent's next phase
+# number unless :'phase' is given), or takes it out (:'pid' empty), and logs a
+# parent event worded as the app words it. The rollup and the parent rule are
+# the database's.
+SQL_PARENT = """
+with t as (
+  select x.id, (select o.display_key from relay.tickets o where o.id = x.parent_id) as old_key
+    from relay.tickets x where x.id = :'tid'::uuid
+),
+p as (select y.id, y.display_key from relay.tickets y where y.id = nullif(:'pid', '')::uuid),
+u as (
+  update relay.tickets x
+     set parent_id = (select id from p),
+         phase = case when :'pid' = '' then null
+                      else coalesce(nullif(:'phase', '')::smallint,
+                                    (select (coalesce(max(c.phase), 0) + 1)::smallint from relay.tickets c
+                                      where c.parent_id = nullif(:'pid', '')::uuid and c.id <> x.id)) end,
+         updated_by = :'by'
+    from t where x.id = t.id
+  returning x.id, x.display_key, x.phase
+),
+e as (
+  insert into relay.events (ticket_id, actor, kind, body)
+  select u.id, :'by', 'parent',
+         case when :'pid' = '' then 'Removed from ' || coalesce((select old_key from t), 'its parent') || '.'
+              else 'Added under ' || (select display_key from p) || ' as phase ' || u.phase || '.' end
+    from u
+  returning 1
+)
+select json_build_object('key', (select display_key from u), 'phase', (select phase from u),
+                         'parent', (select display_key from p), 'event', (select count(*) from e))
 """
 
 SQL_CREATE = """
@@ -1002,6 +1104,7 @@ u as (
      set status = :'status'::relay.status,
          need = case when :'status' = 'waiting' then nullif(:'need', '') else null end,
          next_step = coalesce(nullif(:'next', ''), x.next_step),
+         needs_wrapup = false,
          updated_by = :'by'
     from t where x.id = t.id and not t.is_parent
   returning x.display_key, x.status
@@ -1126,6 +1229,8 @@ on conflict (ticket_id, path) do update set label = coalesce(excluded.label, d.l
 returning json_build_object('path', path)
 """
 
+SQL_DOC_REMOVE = "select relay.remove_doc(:'tid'::uuid, :'path')"
+
 SQL_ARCHIVE = """
 with u as (
   update relay.tickets set archived_at = case when :'undo' = '1' then null else coalesce(archived_at, now()) end,
@@ -1203,7 +1308,7 @@ select coalesce(json_agg(json_build_object('key', t.display_key, 'body', n.body,
 SQL_SESSION_END = """
 with u as (
   update relay.tickets set needs_wrapup = true, updated_by = 'hook:session-end'
-   where id = :'tid'::uuid
+   where id = any (:'tids'::uuid[]) and status <> 'done' and archived_at is null
   returning id
 ),
 e as (
@@ -1218,8 +1323,24 @@ s as (
      set ended_at = excluded.ended_at, closed_by = coalesce(ss.closed_by, 'session-end')
   returning 1
 )
-select json_build_object('ticket', (select count(*) from u), 'event', (select count(*) from e),
-                         'session', (select count(*) from s))
+select json_build_object('flagged', (select coalesce(json_agg(id), '[]') from u),
+                         'event', (select count(*) from e), 'session', (select count(*) from s))
+"""
+
+# A session the app ended (SessionEnd) and the owner then resumed takes back the
+# flag its end raised, and its session rows are open again.
+SQL_RESUME = """
+with u as (
+  update relay.tickets set needs_wrapup = false, updated_by = :'by'
+   where id = any (:'tids'::uuid[]) and needs_wrapup
+  returning id
+),
+s as (
+  update relay.sessions set ended_at = null, closed_by = null
+   where session_id = :'sid' and ticket_id = any (:'tids'::uuid[]) and closed_by = 'session-end'
+  returning 1
+)
+select json_build_object('cleared', (select count(*) from u), 'sessions', (select count(*) from s))
 """
 
 
@@ -1281,24 +1402,48 @@ def flush(raise_errors=False):
                             log("flush: dropped %s (%s %s)" % (one[2].get("path"), e2.sqlstate, e2))
                         ack([one[0]])
             for name, st, job in ends:
-                cur = current_ticket(st)
+                ids = [x["id"] for x in wrap_candidates(st)]
                 v = common_vars(job.get("session"), job.get("cwd"))
-                v.update({"tid": cur["id"], "body": session_end_note(job), "at": job.get("at") or now_iso()})
+                v.update({"tids": "{%s}" % ",".join(ids), "body": session_end_note(job),
+                          "at": job.get("at") or now_iso()})
+                flagged = []
                 try:
-                    q(SQL_SESSION_END, v)
+                    flagged = (q(SQL_SESSION_END, v) or {}).get("flagged") or []
                     sent += 1
                 except DBError as e:
                     if not e.sqlstate:
                         raise
                     log("flush: session_end for %s dropped (%s %s)" % (job.get("session"), e.sqlstate, e))
                 ack([name])
-                update_state(job.get("session"), lambda s: s.update({"ended": True}))
+
+                def ended(s, flagged=flagged):
+                    s["ended"] = True
+                    if flagged:
+                        s["flagged"] = sorted(set((s.get("flagged") or []) + flagged))
+                update_state(job.get("session"), ended)
         except DBError as e:
             log("flush: kept queue (%s)" % e)
             if raise_errors:
                 raise
             kept += len(queue_jobs())
     return sent, kept
+
+
+def resume(sid, timeout=None):
+    """The session is live: note when (a queued session-end older than this is
+    dropped), and take back any flag an earlier SessionEnd of this same session
+    raised. The desktop app ends a session it suspends, then resumes it."""
+    def put(s):
+        s["active_at"] = time.time()
+        s.pop("ended", None)
+    st = update_state(sid, put)
+    ids = st.get("flagged") or []
+    if ids:
+        v = common_vars(sid)
+        v["tids"] = "{%s}" % ",".join(ids)
+        q(SQL_RESUME, v, timeout=timeout)
+        update_state(sid, lambda s: s.pop("flagged", None))
+    return st
 
 
 def session_end_note(job):
@@ -1664,17 +1809,26 @@ def target(args, sid):
 def remember(sid, ticket, cwd=None):
     """Record session -> ticket locally (the current ticket is the last one attached).
 
-    Attaching starts new work, so it clears "closed": a session that ran /close
-    and then attached another ticket is open again, and its SessionEnd hook
-    flags that ticket if the window closes without /close."""
+    Attaching starts new work on the ticket, so it is unsettled again: if the
+    session changes it and ends without a status or relay close, its SessionEnd
+    hook flags it. File changes queued before any ticket was attached are this
+    ticket's, so they count as changes to it."""
+    queued = any(j.get("type") == "file" and j.get("session") == sid and not j.get("ticket_id")
+                 for _, j in queue_jobs())
+
     def put(s):
+        s["v"] = 2
+        s.pop("closed", None)  # 1.5.0's flag; wrapped replaces it
+        s.pop("closed_at", None)
         lst = [x for x in (s.get("tickets") or []) if x.get("id") != ticket["id"]]
         lst.append({"id": ticket["id"], "key": ticket["key"], "at": time.time()})
         s["tickets"] = lst
         s.setdefault("cwd", cwd or os.getcwd())
         s.pop("ended", None)
-        s.pop("closed", None)
-        s.pop("closed_at", None)
+        if (s.get("wrapped") or {}).pop(ticket["id"], None) is not None:
+            (s.get("touched") or {}).pop(ticket["id"], None)  # settled before: a clean slate
+        if queued:
+            s.setdefault("touched", {})[ticket["id"]] = ticket["key"]
     return update_state(sid, put)
 
 
@@ -1776,6 +1930,7 @@ def cmd_create(args):
         msg += " as phase %s of %s" % (r.get("phase"), parent["key"])
     if attach:
         remember(sid, {"id": r["id"], "key": r["key"]}, cwd)
+        touch(sid, {"id": r["id"], "key": r["key"]})
         add_snapshots(sid, snapshot_targets(cwd, project=proj))
         msg += "; attached to this session"
     print(msg + ".")
@@ -1798,6 +1953,7 @@ def cmd_note(args):
     v = common_vars(sid)
     v.update({"tid": t["id"], "body": read_text_arg(" ".join(args.text), "note")})
     r = q(SQL_NOTE, v)
+    touch(sid, t)
     print("Note added to %s at %s." % (t["key"], r["at"]))
 
 
@@ -1810,6 +1966,7 @@ def cmd_brief(args):
     v = common_vars(sid)
     v.update({"tid": t["id"], "brief": text.strip() + "\n", "next": args.next_step or ""})
     r = q(SQL_BRIEF, v)
+    touch(sid, t)
     print("Brief of %s updated (%d characters)." % (r["key"], r["length"]))
 
 
@@ -1826,6 +1983,7 @@ def cmd_steps(args):
     v = common_vars(sid)
     v.update({"tid": t["id"], "steps": text})
     r = q(SQL_STEPS, v)
+    touch(sid, t)
     if args.clear:
         print("Steps of %s cleared." % r["key"])
     else:
@@ -1838,6 +1996,7 @@ def cmd_type(args):
     v = common_vars(sid)
     v.update({"tid": t["id"], "type": args.type})
     r = q(SQL_TYPE, v)
+    touch(sid, t)
     print("%s is now %s." % (r["key"], "a bug" if r["type"] == "bug" else "dev work"))
 
 
@@ -1850,6 +2009,7 @@ def cmd_summary(args):
     v = common_vars(sid)
     v.update({"tid": t["id"], "text": text})
     r = q(SQL_SUMMARY_TECH if args.tech else SQL_SUMMARY, v)
+    touch(sid, t)
     print("%s summary of %s updated (%d characters)." % ("Technical" if args.tech else "Plain", r["key"], r["length"]))
 
 
@@ -1863,6 +2023,7 @@ def cmd_session(args):
               "open": args.open_items or "", "commits": json.dumps(args.commit or []),
               "prs": json.dumps(args.pr or [])})
     q(SQL_SESSION, v)
+    touch(sid, t)
     sent, kept = flush()
     print("Session entry for %s posted.%s" % (t["key"], " Logged %d file change(s)." % sent if sent else ""))
 
@@ -1877,6 +2038,7 @@ def set_status(args, status, need=None):
     r = q(SQL_STATUS, v)
     if r.get("parent"):
         raise RelayError("%s is a parent: its status comes from its phases. Move a phase instead." % t["key"])
+    touch(sid, t, wrapped=True)
     print("%s → %s." % (r["key"], label(r["status"])))
 
 
@@ -1904,6 +2066,7 @@ def cmd_archive(args):
     v = common_vars(sid)
     v.update({"tid": t["id"], "undo": "1" if args.undo else ""})
     r = q(SQL_ARCHIVE, v)
+    touch(sid, t)
     print("%s %s." % (r["key"], "archived" if r["archived"] else "unarchived"))
 
 
@@ -1913,7 +2076,11 @@ def cmd_link(args):
     v = common_vars(sid)
     v.update({"tid": t["id"], "name": args.name, "url": args.url or ""})
     r = q(SQL_LINK, v)
+    touch(sid, t)
     print("%s links: %s" % (r["key"], json.dumps(r["links"])))
+
+
+COLOUR_RE = re.compile(r"^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$")
 
 
 def find_project(projects, key):
@@ -1938,7 +2105,8 @@ def folder(path):
 def cmd_project(args):
     if args.action == "list":
         for p in q(SQL_PROJECTS) or []:
-            line = "%s · %s · %s" % (p["key"], p["name"], p["kind"])
+            line = "%s · %s · %s · %s · group %s" % (p["key"], p["name"], p["kind"], p.get("colour") or "",
+                                                     p.get("group") or "none")
             if p.get("archived"):
                 line += " · archived"
             if p.get("paths"):
@@ -1947,6 +2115,30 @@ def cmd_project(args):
         return
     projects = q(SQL_PROJECTS) or []
     key = (args.pkey or "").strip().upper()
+    if args.action in ("rename", "colour", "archive", "group"):
+        p = find_project(projects, key)
+        v = {"pkey": p["key"], "name": "", "colour": "", "archived": "", "gid": "", "sort": ""}
+        if args.action == "rename":
+            if not (args.name or "").strip():
+                raise RelayError("project rename: pass --name \"New name\"")
+            v["name"] = args.name.strip()
+        elif args.action == "colour":
+            c = (args.colour or "").strip()
+            if not COLOUR_RE.match(c):
+                raise RelayError("project colour: pass --colour as #RGB or #RRGGBB")
+            v["colour"] = c.upper()
+        elif args.action == "archive":
+            v["archived"] = "0" if args.undo else "1"
+        else:
+            if not args.group and args.sort is None:
+                raise RelayError("project group: pass --group NAME and/or --sort N")
+            if args.group:
+                v["gid"] = find_group(q(SQL_GROUPS) or [], args.group)["id"]
+            v["sort"] = "" if args.sort is None else str(args.sort)
+        r = q(SQL_PROJECT_UPDATE, v)
+        print("%s · %s · %s · group %s, sort %s%s." % (r["key"], r["name"], r["colour"], r.get("group") or "none",
+                                                     r["sort"], " · archived" if r["archived"] else ""))
+        return
     if args.action == "path":
         p = find_project(projects, key)
         path = folder(args.path)
@@ -1986,6 +2178,94 @@ def cmd_project(args):
                                    " · " + ", ".join(r["paths"]) if r.get("paths") else "")
     print(("Dry run: every check passed; this would create project %s. Nothing was saved." if args.dry_run
            else "Created project %s.") % what)
+
+
+def cmd_rename(args):
+    sid = session_id(args)
+    t = target(args, sid)
+    title = " ".join(args.title).strip()
+    if not title:
+        raise RelayError("rename: give the new title")
+    v = common_vars(sid)
+    v.update({"tid": t["id"], "title": title})
+    r = q(SQL_RENAME, v)
+    touch(sid, t)
+    print("%s is now \"%s\"." % (r["key"], r["title"]))
+
+
+def cmd_parent(args):
+    sid = session_id(args)
+    t = full_target(args, sid)
+    if args.none == bool(args.parent):
+        raise RelayError("parent: give the parent's KEY, or --none to take the ticket out of its parent")
+    if args.none:
+        if not t.get("parent_id"):
+            print("%s has no parent." % t["key"])
+            return
+        pid = ""
+    else:
+        p = resolve(args.parent)
+        if p["id"] == t["id"]:
+            raise RelayError("a ticket can't be its own parent")
+        if p.get("parent_id"):
+            raise RelayError("%s is a phase itself and can't have phases" % p["key"])
+        if t.get("children"):
+            raise RelayError("%s has %d phase(s) of its own, so it can't become a phase" % (t["key"], t["children"]))
+        if p["project_id"] != t["project_id"]:
+            raise RelayError("%s is in another project: a phase lives in its parent's project (relay move first)"
+                             % p["key"])
+        if p["id"] == t.get("parent_id") and args.phase is None:
+            print("%s is already a phase of %s (pass --phase N to renumber it)." % (t["key"], p["key"]))
+            return
+        pid = p["id"]
+    v = common_vars(sid)
+    v.update({"tid": t["id"], "pid": pid, "phase": "" if args.phase is None else str(args.phase)})
+    r = q(SQL_PARENT, v)
+    touch(sid, t)
+    if pid:
+        print("%s is now phase %s of %s." % (r["key"], r["phase"], r["parent"]))
+    else:
+        print("%s is no longer a phase." % r["key"])
+
+
+def find_group(groups, ref):
+    k = (ref or "").strip()
+    hit = [g for g in groups if g["id"] == k] or [g for g in groups if g["name"].lower() == k.lower()]
+    if not hit:
+        raise RelayError("no group %r (relay group list shows them)" % k)
+    if len(hit) > 1:
+        raise RelayError("%d groups are called %r: use its id (relay group list)" % (len(hit), k))
+    return hit[0]
+
+
+def cmd_group(args):
+    groups = q(SQL_GROUPS) or []
+    if args.action == "list":
+        for g in groups:
+            print("%s · sort %s%s · %s · %s" % (g["name"], g["sort"],
+                  " · new %s projects go here" % g["default_kind"] if g.get("default_kind") else "",
+                  ", ".join(g["projects"]) or "no projects", g["id"]))
+        return
+    if not (args.group or "").strip():
+        raise RelayError("group %s: give the group's name" % args.action)
+    if args.action == "create":
+        r = q(SQL_GROUP_CREATE, {"name": args.group.strip(), "sort": "" if args.sort is None else str(args.sort)})
+        print("Created group %s (sort %s)." % (r["name"], r["sort"]))
+        return
+    g = find_group(groups, args.group)
+    if args.action == "delete":
+        if g["projects"]:
+            raise RelayError("%s still has projects (%s): move them first with relay project group KEY --group NAME"
+                             % (g["name"], ", ".join(g["projects"])))
+        r = q(SQL_GROUP_DELETE, {"gid": g["id"]})
+        print("Deleted group %s." % r["name"])
+        return
+    # update
+    name = (args.name or "").strip()
+    if not name and args.sort is None:
+        raise RelayError("group update: pass --name NEW and/or --sort N")
+    r = q(SQL_GROUP_UPDATE, {"gid": g["id"], "name": name, "sort": "" if args.sort is None else str(args.sort)})
+    print("Group %s · sort %s." % (r["name"], r["sort"]))
 
 
 def cmd_move(args):
@@ -2128,7 +2408,13 @@ def cmd_doc(args):
     path = norm(os.path.abspath(os.path.expanduser(args.path)))
     v = common_vars(sid)
     v.update({"tid": t["id"], "path": path, "label": args.label or ""})
+    if args.remove:
+        r = q(SQL_DOC_REMOVE, v) or {}
+        touch(sid, t)
+        print(("Doc %s removed from %s." if r.get("removed") else "%s isn't a doc of %s.") % (path, t["key"]))
+        return
     q(SQL_DOC, v)
+    touch(sid, t)
     print("Doc %s added to %s." % (path, t["key"]))
 
 
@@ -2236,6 +2522,7 @@ def cmd_file(args):
         enqueue({"type": "file", "session": sid, "path": path, "kind": args.kind, "at": now_iso(),
                  "ticket_id": t["id"]})
     sent, kept = flush(raise_errors=True)
+    touch(sid, t)
     print("Logged %d file(s) on %s as %s." % (len(args.path), t["key"], args.kind))
 
 
@@ -2258,6 +2545,7 @@ def cmd_sweep(args):
     found = do_sweep(sid)
     sent, kept = flush(raise_errors=True)
     if found:
+        touch(sid, current_ticket(load_state(sid)))
         print("Swept %d shell-changed file(s):\n%s" % (len(found), "\n".join("  " + p for p in found)))
     else:
         print("Sweep found no shell-changed files.")
@@ -2273,7 +2561,7 @@ def cmd_close(args):
     if not sid:
         raise RelayError("no session id: run inside Claude Code, or pass --session")
     t = target(args, sid)
-    status = {"done": "done", "later": "next", "wait": "waiting"}[args.how]
+    status = {"done": "done", "later": "next", "wait": "waiting", "keep": ""}[args.how]
     if status == "waiting" and not (args.need or "").strip():
         raise RelayError("/close wait needs the one-line need: --need \"what you need from Adam\"")
     found = do_sweep(sid)
@@ -2282,9 +2570,14 @@ def cmd_close(args):
     v.update({"tid": t["id"], "status": status, "need": args.need or "", "next": args.next_step or "",
               "summary": read_text_arg(args.summary or "", "--summary"), "open": args.open_items or "",
               "commits": json.dumps(args.commit or []), "prs": json.dumps(args.pr or []),
-              "closed_by": {"done": "close", "later": "close-later", "wait": "close-wait"}[args.how]})
+              "closed_by": {"done": "close", "later": "close-later", "wait": "close-wait",
+                            "keep": "close-keep"}[args.how]})
     r = q(SQL_CLOSE, v)
-    update_state(sid, lambda s: s.update({"closed": True, "closed_at": time.time()}))
+    touch(sid, t, wrapped=True)
+    if args.how == "keep":
+        print("%s stays %s. Session entry posted%s." % (r["key"], label(r["status"]),
+                                                     ", %d shell-changed file(s) swept" % len(found) if found else ""))
+        return
     if r.get("parent"):
         print("%s is a parent, so its status stays %s (it rolls up from its phases). Session entry posted." % (
             r["key"], label(r["status"])))
@@ -2568,8 +2861,11 @@ def hook_session_start(inp):
             s.setdefault("cwd", cwd)
             s.setdefault("started_at", time.time())
             s["source"] = inp.get("source")
-            s.pop("ended", None)  # a resumed session is live again
         update_state(sid, put)
+        try:
+            resume(sid, timeout=remaining())  # a resumed session is live again
+        except DBError as e:
+            log("session-start resume: %s" % e)
         spawn_bg(["--session", sid, "--cwd", cwd, "--snapshot", "--flush"])
     data = q(SQL_CONTEXT, {"tz": TZ}, timeout=remaining())
     text = format_context(data or {}, cwd, sid, load_state(sid))
@@ -2591,6 +2887,7 @@ def hook_file(inp):
     enqueue({"type": "file", "session": sid, "path": path, "kind": kind, "at": now_iso()})
     with open(paths_file(sid), "a") as f:
         f.write(path + "\n")
+    touch(sid, current_ticket(load_state(sid)))
 
 
 def _check_file(sid):
@@ -2629,6 +2926,10 @@ def hook_post_tool(inp):
     if not st.get("tickets"):
         return
     try:
+        resume(sid, timeout=remaining())
+    except DBError as e:
+        log("post-tool resume: %s" % e)
+    try:
         notes = notes_for(st, timeout=remaining())
     except DBError as e:
         if not e.sqlstate:
@@ -2653,6 +2954,11 @@ def hook_prompt(inp):
     cwd = norm(inp.get("cwd") or os.getcwd())
     m = KICKOFF_RE.match(inp.get("prompt") or "")
     st = load_state(sid)
+    if st.get("tickets"):
+        try:
+            resume(sid, timeout=remaining())
+        except DBError as e:
+            log("prompt resume: %s" % e)
     parts = []
     if m:
         key = norm_key(m.group(1))
@@ -2679,7 +2985,7 @@ def hook_session_end(inp):
     if not sid:
         return
     st = load_state(sid)
-    if st.get("tickets") and not st.get("closed"):
+    if st.get("tickets"):  # the flush decides what, if anything, to flag (wrap_candidates)
         enqueue({"type": "session_end", "session": sid, "cwd": inp.get("cwd") or st.get("cwd"),
                  "reason": inp.get("reason"), "at": now_iso(),
                  "last_message": last_assistant_text(inp.get("transcript_path"))})
@@ -2705,7 +3011,8 @@ def hook_bg(argv):
         proj, matched = project_for(a.cwd, projects) if projects else (None, False)
         add_snapshots(a.session, snapshot_targets(a.cwd, project=proj if matched else None))
     if a.sweep and a.session and current_ticket(load_state(a.session)):
-        do_sweep(a.session)
+        if do_sweep(a.session):
+            touch(a.session, current_ticket(load_state(a.session)))
     if a.ended and a.session and not current_ticket(load_state(a.session)):
         update_state(a.session, lambda s: s.update({"ended": True}))
     if a.flush:
@@ -2996,6 +3303,15 @@ def build_parser():
     sp = add("later", cmd_later, "Move the ticket to Up next.")
     sp.add_argument("--key")
     sp.add_argument("--next-step")
+    sp = add("rename", cmd_rename, "Rename the ticket (its title).")
+    sp.add_argument("title", nargs="+")
+    sp.add_argument("--key")
+    sp = add("parent", cmd_parent, "Make the ticket a phase of a parent in its project (the next phase number "
+             "unless --phase), renumber it with --phase, or take it out with --none.")
+    sp.add_argument("parent", nargs="?", metavar="PARENT")
+    sp.add_argument("--phase", type=int, help="the phase number")
+    sp.add_argument("--none", action="store_true", help="take the ticket out of its parent")
+    sp.add_argument("--key")
     sp = add("archive", cmd_archive, "Archive the ticket (--undo to unarchive).")
     sp.add_argument("--key")
     sp.add_argument("--undo", action="store_true")
@@ -3003,18 +3319,28 @@ def build_parser():
     sp.add_argument("name")
     sp.add_argument("url", nargs="?", default="")
     sp.add_argument("--key")
-    sp = add("project", cmd_project, "List projects, create one, or add or remove a project's folder "
-             "(create and path only when Adam asks).")
-    sp.add_argument("action", choices=("list", "create", "path"))
+    sp = add("project", cmd_project, "List projects; create one; add or remove a folder; rename, recolour, "
+             "archive or regroup one (create and path only when Adam asks).")
+    sp.add_argument("action", choices=("list", "create", "path", "rename", "colour", "archive", "group"))
     sp.add_argument("pkey", nargs="?", metavar="KEY", help="the project key (create, path)")
     sp.add_argument("path", nargs="?", help="the folder (path)")
-    sp.add_argument("--name", help="the project's name (create)")
+    sp.add_argument("--name", help="the project's name (create, rename)")
+    sp.add_argument("--colour", help="#RGB or #RRGGBB (colour)")
+    sp.add_argument("--group", help="the group's name or id (group)")
+    sp.add_argument("--sort", type=int, help="its order within the group (group)")
+    sp.add_argument("--undo", action="store_true", help="unarchive (archive)")
     sp.add_argument("--kind", choices=("app", "jira"), default="app")
     sp.add_argument("--path", dest="paths_", action="append", metavar="FOLDER",
                     help="a folder that belongs to the project (create; repeatable)")
     sp.add_argument("--jira-base", help="the Jira site, e.g. https://acme.atlassian.net (create --kind jira)")
     sp.add_argument("--remove", action="store_true", help="remove the folder (path)")
     sp.add_argument("--dry-run", action="store_true", help="run every check, then save nothing")
+    sp = add("group", cmd_group, "Project groups (the rail's sections): list, create NAME, update NAME "
+             "--name NEW / --sort N, delete NAME (an empty group).")
+    sp.add_argument("action", choices=("list", "create", "update", "delete"))
+    sp.add_argument("group", nargs="?", metavar="NAME", help="the group's name (or id)")
+    sp.add_argument("--name", help="the new name (update)")
+    sp.add_argument("--sort", type=int, help="its order in the rail (create, update)")
     sp = add("move", cmd_move, "Move the ticket (and its phases) into another project (only when Adam asks).")
     sp.add_argument("project")
     sp.add_argument("--key")
@@ -3030,9 +3356,10 @@ def build_parser():
     sp.add_argument("key")
     sp.add_argument("--yes", action="store_true", help="really delete it (without this, says what would go)")
     sp.add_argument("--dry-run", action="store_true", help="run every check, then delete nothing")
-    sp = add("doc", cmd_doc, "Add a reference document (a path on disk).")
+    sp = add("doc", cmd_doc, "Add a reference document (a path on disk), or remove one with --remove.")
     sp.add_argument("path")
     sp.add_argument("--label")
+    sp.add_argument("--remove", action="store_true")
     sp.add_argument("--key")
     sp = add("attachment", cmd_attachment, "Download a ticket's attachments (files Adam attached in the app) to read them.")
     sp.add_argument("what", nargs="*", metavar="[KEY] [NAME|N]",
@@ -3048,8 +3375,9 @@ def build_parser():
     sp.add_argument("--key")
     sp = add("sweep", cmd_sweep, "Log git-changed files since the session's snapshot as shell edits.")
     sp = add("flush", cmd_flush, "Send the local queue to Relay.")
-    sp = add("close", cmd_close, "End the session's work on the ticket: done, later or wait.")
-    sp.add_argument("how", choices=("done", "later", "wait"))
+    sp = add("close", cmd_close, "End the session's work on the ticket: done, later, wait, or keep "
+             "(leave the status as it is).")
+    sp.add_argument("how", choices=("done", "later", "wait", "keep"))
     sp.add_argument("--key")
     sp.add_argument("--summary", help="two lines on what was finished (- reads stdin)")
     sp.add_argument("--open-items")

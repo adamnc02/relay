@@ -116,6 +116,7 @@ export const CLOSED_BY = {
   close: '/close',
   'close-later': '/close later',
   'close-wait': '/close wait',
+  'close-keep': '/close keep',
   'session-end': 'SessionEnd hook',
 };
 
