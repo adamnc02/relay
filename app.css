@@ -198,18 +198,8 @@ a:hover{color:var(--accent-h)}
 .gh .chev{color:var(--s-backlog);transition:transform .15s}
 .gh[aria-expanded="true"] .chev{transform:rotate(90deg);opacity:0}
 .gh:hover .chev,.gh:focus-visible .chev{opacity:1}
-.gh.wait{color:var(--wait-ink);padding-left:0}
-.wgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px;margin-top:6px}
-.wcard{background:var(--raised);border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:10px;box-shadow:var(--sh-wcard);cursor:pointer;min-width:0}
-.wcard .top{display:flex;align-items:center;gap:8px;min-width:0}
-.wcard .top .id{font-family:var(--font-id);font-size:12px;color:var(--muted)}
-.wcard .top .w{margin-left:auto;font-size:12px;color:var(--muted);white-space:nowrap}
-.wcard .t{font-size:15px;font-weight:550;line-height:1.35}
+.gh.wait{color:var(--wait-ink)}
 .need{font-size:13px;color:var(--wait-text);background:var(--wait-bg);border-radius:8px;padding:9px 11px;line-height:1.45;margin:0;overflow-wrap:anywhere}
-.wact{display:flex;gap:6px;align-items:center;min-width:0}
-.wact .btn{padding:7px 12px;font-size:12.5px}
-.wact .ref{margin-left:auto;font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.wdots{display:none}
 .rows{display:flex;flex-direction:column}
 .row{display:grid;grid-template-columns:16px 72px minmax(0,1fr) auto;gap:14px;align-items:center;padding:11px 12px;border-radius:10px;color:var(--fg);cursor:pointer}
 .row:hover{background:var(--hover)}
@@ -218,6 +208,7 @@ a:hover{color:var(--accent-h)}
 .row .r-t{font-size:14px;font-weight:450;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .row .r-t.dim{color:var(--fg-3)}
 .row .r-sub,.prow .r-sub{display:none}
+.row .r-need{display:block;margin-top:2px;font-size:12.5px;font-weight:400;color:var(--wait-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .row .alt{font-family:var(--font-id);font-size:11px;color:var(--muted);margin-left:6px}
 .meta{display:flex;align-items:center;gap:14px;font-size:12.5px;color:var(--muted);white-space:nowrap;min-width:0}
 .meta .ref{font-family:var(--font-id);font-size:11.5px;max-width:200px;overflow:hidden;text-overflow:ellipsis}
@@ -497,7 +488,7 @@ a.att-n:hover{color:var(--accent-text);text-decoration:underline}
 .pgh .ib{width:30px;height:30px}
 .pgh input{font-size:14px;font-weight:600;padding:4px 8px;width:auto;flex:1}
 .grip{color:var(--muted);cursor:grab;display:grid;place-items:center;width:16px;flex:none}
-.prj{display:grid;grid-template-columns:16px 22px 64px minmax(0,1fr) 150px;gap:10px;align-items:center;padding:6px 4px;min-height:44px;border-radius:10px}
+.prj{display:grid;grid-template-columns:16px 22px 64px minmax(0,1fr) 82px 150px;gap:10px;align-items:center;padding:6px 4px;min-height:44px;border-radius:10px}
 .prj.drop{box-shadow:inset 0 2px 0 var(--accent)}
 .prj.dragging{opacity:.5}
 .prj .sw{width:22px;height:22px;border-radius:6px;border:0;padding:0;position:relative;overflow:hidden;background:var(--pc)}
@@ -510,7 +501,7 @@ a.att-n:hover{color:var(--accent-text);text-decoration:underline}
 .prj .prev{font-size:12px;color:var(--muted);padding:4px 2px 0}
 .prj select{padding:7px 10px}
 .prj.inbox{opacity:.85}
-.prj .last{font-size:12.5px;color:var(--muted)}
+.prj .last{grid-column:span 2;font-size:12.5px;color:var(--muted)}
 .newgrp{border:1.5px dashed var(--line-2);background:none;border-radius:12px;padding:12px;color:var(--fg-3);display:flex;align-items:center;justify-content:center;gap:8px;margin-top:12px}
 .newgrp:hover{background:var(--hover)}
 .linkbtn{border:0;background:none;color:var(--accent-text);font-weight:500;padding:6px 4px}
@@ -518,6 +509,10 @@ a.att-n:hover{color:var(--accent-text);text-decoration:underline}
 /* toasts, push banner, pull to refresh */
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(20px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--on-ink);padding:9px 14px;border-radius:10px;z-index:70;font-weight:500;max-width:calc(100% - 32px);display:flex;align-items:center;gap:12px;box-shadow:var(--sh-menu)}
 .toast button{border:0;background:none;color:inherit;font-weight:600;text-decoration:underline;padding:0}
+.updbar{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(20px + env(safe-area-inset-bottom,0px));z-index:60;display:flex;align-items:center;gap:14px;background:var(--ink);color:var(--on-ink);border-radius:12px;padding:8px 8px 8px 16px;font-weight:500;max-width:calc(100% - 32px);box-shadow:var(--sh-menu)}
+.updbar span{white-space:nowrap}
+.updbar .btn{flex:none}
+body:has(.updbar) .toast{bottom:calc(76px + env(safe-area-inset-bottom,0px))}
 .pushbar{position:fixed;z-index:45;left:50%;transform:translateX(-50%);top:calc(10px + env(safe-area-inset-top,0px));width:min(520px,calc(100% - 32px));display:flex;align-items:center;gap:10px;background:var(--wait-bg);border-radius:12px;padding:10px 10px 10px 14px;box-shadow:var(--sh-wcard),0 12px 32px -12px rgba(15,25,35,.4);color:var(--wait-text-2)}
 .pushbar .pb-t{flex:1;min-width:0;line-height:1.35}
 .pushbar .pb-t b{color:var(--wait-ink)}
@@ -572,6 +567,8 @@ a.att-n:hover{color:var(--accent-text);text-decoration:underline}
   .bar .tag,.newbtn{display:none}
   .seg button{padding:8px 12px}
   .seg .lbl-t{display:none}
+  .updbar{bottom:calc(84px + env(safe-area-inset-bottom,0px))}
+  body:has(.updbar) .toast{bottom:calc(140px + env(safe-area-inset-bottom,0px))}
   .fab{display:flex;position:fixed;z-index:12;right:calc(18px + env(safe-area-inset-right,0px));bottom:calc(20px + env(safe-area-inset-bottom,0px));height:52px;padding:0 22px;border:0;border-radius:99px;background:var(--accent);color:#fff;font-size:15px;font-weight:500;align-items:center;gap:8px;box-shadow:0 10px 24px -8px rgba(42,91,215,.55)}
   /* The fade is its own layer under the button: a pseudo-element of the button would paint over its background. */
   .fabfade{display:block;position:fixed;left:0;right:0;bottom:0;height:calc(110px + env(safe-area-inset-bottom,0px));background:linear-gradient(to top,var(--ground),transparent);z-index:11;pointer-events:none}
@@ -579,20 +576,12 @@ a.att-n:hover{color:var(--accent-text);text-decoration:underline}
   .offbar{padding:8px 18px}
   .lv{padding:4px 14px 20px;gap:24px}
   .gh{padding:0 4px 8px}
-  .gh.wait{padding-left:4px}
-  /* waiting cards: a scroll-snap carousel with page dots */
-  .wgrid{display:flex;align-items:flex-start;overflow-x:auto;scroll-snap-type:x mandatory;gap:10px;margin:6px -14px 0;padding:2px 18px 6px;scrollbar-width:none}
-  .wgrid::-webkit-scrollbar{display:none}
-  .wcard{flex:none;width:300px;max-width:calc(100vw - 48px);scroll-snap-align:center;border-radius:16px;padding:14px;gap:9px}
-  .wact .btn{height:40px;padding:0 14px;font-size:13px;border-radius:10px}
-  .wdots{display:flex;justify-content:center;gap:6px;margin-top:10px}
-  .wdots i{width:5px;height:5px;border-radius:99px;background:var(--faint);transition:width .2s}
-  .wdots i.on{width:16px;background:var(--wait)}
-  /* groups are white rounded cards of rows */
+              /* groups are white rounded cards of rows */
   .rows{background:var(--surface);border-radius:16px;box-shadow:var(--sh-panel);overflow:hidden}
   .row,.prow{grid-template-columns:16px minmax(0,1fr) auto;gap:12px;padding:12px 14px;min-height:56px;border-radius:0}
   .row .r-id,.prow .r-id{display:none}
   .row .r-t,.prow .r-t{white-space:normal;font-size:14.5px;line-height:1.3}
+  .row .r-need{white-space:normal;font-size:12.5px}
   .row .r-sub,.prow .r-sub{display:flex;font-size:12px;color:var(--muted);gap:8px;align-items:center;margin-top:2px;font-weight:400}
   .prow .r-sub{font-weight:400}
   .r-sub .sq{width:7px;height:7px;border-radius:2px}
@@ -642,7 +631,9 @@ a.att-n:hover{color:var(--accent-text);text-decoration:underline}
   .srch{top:calc(8px + env(safe-area-inset-top,0px));width:calc(100% - 16px)}
   .dlg{top:auto;bottom:0;transform:translateX(-50%);width:100%;border-radius:22px 22px 0 0;max-height:calc(100vh - 40px);padding-bottom:env(safe-area-inset-bottom,0px)}
   .prj{grid-template-columns:16px 22px 56px minmax(0,1fr);row-gap:6px}
-  .prj select{grid-column:2 / -1}
+  .prj select{grid-column:4 / -1}
+  .prj select.kind{grid-column:2 / 4}
+  .prj .last{grid-column:2 / -1}
   .frow{grid-template-columns:minmax(0,1fr) auto}
   .frow .kind{grid-column:1;grid-row:2}
 }

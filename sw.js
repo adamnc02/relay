@@ -9,7 +9,8 @@
 // - Push: 'push' shows the notification the relay-push Edge Function sent;
 //   'notificationclick' opens the ticket (see the end of this file).
 // - 'relay:version' message: replies with VERSION, which the rail shows.
-const VERSION = 'v26';
+// - Updates: a new version installs and waits; 'relay:skip-waiting' (the page's Update button) activates it.
+const VERSION = 'v27';
 const CACHE = `relay-shell-${VERSION}`;
 const FONT_CACHE = 'relay-fonts';
 const FONT_CSS = 'https://fonts.googleapis.com';
@@ -42,7 +43,9 @@ const SHELL = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
+  // No skipWaiting here: a new version waits until the page's Update button sends 'relay:skip-waiting'
+  // (the first install has no previous worker, so it activates straight away).
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))));
 });
 
 self.addEventListener('activate', (e) => {
@@ -146,6 +149,7 @@ function insideScope(u) {
 
 self.addEventListener('message', (e) => {
   if (e.data?.type === 'relay:version') e.ports[0]?.postMessage({ version: VERSION });
+  if (e.data?.type === 'relay:skip-waiting') self.skipWaiting();
 });
 
 // A tap opens the ticket: the URL carries ?t=<display key>. An open Relay

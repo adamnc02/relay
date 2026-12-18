@@ -120,9 +120,25 @@ export function createDemoAdapter() {
       if (!p) fail('Unknown project.');
       if ('name' in patch && !String(patch.name || '').trim()) fail("The name can't be blank.", '23514');
       if (patch.group_id && p.key === 'INB') fail("The Inbox can't go in a group.", '23514');
-      for (const k of ['name', 'colour', 'group_id', 'sort']) if (k in patch) p[k] = patch[k];
+      const kind = 'kind' in patch && patch.kind !== p.kind ? patch.kind : null;
+      if (kind && !['app', 'jira'].includes(kind)) fail('A project is an app or a Jira project.', '23514');
+      // As projects_before_update: a Jira project with linked tickets stays Jira.
+      if (kind === 'app' && db.tickets.some((t) => t.project_id === p.id && (t.jira_key || t.jira_url))) fail(`${p.key} has tickets with Jira fields and must stay a Jira project`, '23514');
+      for (const k of ['name', 'colour', 'group_id', 'sort', 'kind']) if (k in patch) p[k] = patch[k];
       p.updated_at = nowIso();
-      return [{ table: 'projects', type: 'UPDATE', row: clone(p) }];
+      const changes = [{ table: 'projects', type: 'UPDATE', row: clone(p) }];
+      // As projects_rekey: a change of kind re-keys every ticket (KEY-n <-> KEY-Rn); the old ID becomes an alias.
+      if (kind) {
+        for (const t of db.tickets.filter((x) => x.project_id === p.id)) {
+          const old = t.auto_key;
+          t.auto_key = `${p.key}-${kind === 'jira' ? 'R' : ''}${t.seq}`;
+          if (t.auto_key !== old) t.aliases = [...(t.aliases || []).filter((a) => a !== t.auto_key), old];
+          t.display_key = t.jira_key || t.auto_key;
+          t.updated_at = nowIso();
+          changes.push({ table: 'tickets', type: 'UPDATE', row: clone(t) });
+        }
+      }
+      return changes;
     },
 
     async insertGroup(f) {
