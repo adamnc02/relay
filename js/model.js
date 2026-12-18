@@ -195,7 +195,9 @@ export const claudeLink = (folder, prompt) =>
   `claude-cli://open?q=${encodeURIComponent(prompt)}&cwd=${encodeURIComponent(folder)}`;
 
 // A command to paste into a terminal: zsh/bash on a Mac or Linux, PowerShell on Windows.
-export function claudeCommand(folder, prompt, os) {
-  if (os === 'windows') return `cd '${folder.replace(/'/g, "''")}'; claude "${prompt}"`;
-  return `cd '${folder.replace(/'/g, `'\\''`)}' && claude "${prompt}"`;
+// With a name, the session starts with Remote Control on, under that name (--remote-control <name>).
+export function claudeCommand(folder, prompt, os, name) {
+  const rc = name && /^[A-Za-z0-9_-]+$/.test(name) ? `--remote-control ${name} ` : '';
+  if (os === 'windows') return `cd '${folder.replace(/'/g, "''")}'; claude ${rc}"${prompt}"`;
+  return `cd '${folder.replace(/'/g, `'\\''`)}' && claude ${rc}"${prompt}"`;
 }

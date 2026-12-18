@@ -5,6 +5,8 @@
 // *italic*, and [text](url) links restricted to http(s) and mailto.
 // With { copyInline: true }, inline code is a button that copies itself (the steps tab).
 // The app wires .md-cp and .md-ci clicks with one delegated listener.
+// emailHtml() renders the same subset as HTML for the clipboard (Outlook, Teams): inline styles,
+// single line breaks kept, no Copy buttons.
 
 export const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -63,7 +65,7 @@ export function renderMarkdown(src, opts = {}) {
   let list = null; // { tag, start, items }
   let olNext = null; // the number a "1." continues from after a code block or blank line
   const flushPara = () => {
-    if (para.length) out.push(`<p>${inline(para.join(' '), opts)}</p>`);
+    if (para.length) out.push(`<p>${opts.breaks ? inline(para.join('\n'), opts).replace(/\n/g, '<br>') : inline(para.join(' '), opts)}</p>`);
     para = [];
   };
   const flushList = () => {
@@ -132,4 +134,28 @@ export function renderMarkdown(src, opts = {}) {
   }
   flushPara(); flushList();
   return out.join('');
+}
+
+export function hasTable(src) {
+  const lines = String(src ?? '').replace(/\r\n?/g, '\n').split('\n');
+  return lines.some((_, i) => isTableStart(lines, i));
+}
+
+// Mail clients drop stylesheets and class names, so every style is inline.
+const FONT = 'font-family:Calibri,Aptos,Arial,sans-serif;font-size:11pt';
+const MONO = 'font-family:Consolas,Menlo,monospace;font-size:10pt';
+const CELL = 'border:1px solid #BFBFBF;padding:4px 8px;vertical-align:top';
+const ALIGN = { c: 'center', r: 'right' };
+export function emailHtml(src) {
+  const h = renderMarkdown(src, { breaks: true })
+    .replace(/<button type="button" class="md-cp"[\s\S]*?<\/button>/g, '')
+    .replace(/<div class="md-code"><pre class="md-pre"><code>([\s\S]*?)<\/code><\/pre><\/div>/g, `<pre style="${MONO};background:#F5F5F5;padding:8px 10px;margin:8px 0;white-space:pre-wrap">$1</pre>`)
+    .replace(/<div class="md-tw"><table class="md-t">/g, `<table cellspacing="0" cellpadding="0" style="border-collapse:collapse;margin:8px 0;${FONT}">`)
+    .replace(/<\/table><\/div>/g, '</table>')
+    .replace(/<th(?: class="al-(\w)")?>/g, (_, a) => `<th style="${CELL};background:#F2F2F2;font-weight:bold;text-align:${ALIGN[a] || 'left'}">`)
+    .replace(/<td(?: class="al-(\w)")?>/g, (_, a) => `<td style="${CELL};text-align:${ALIGN[a] || 'left'}">`)
+    .replace(/<code>/g, `<code style="${MONO}">`)
+    .replace(/ class="md-h"/g, '')
+    .replace(/<p>/g, '<p style="margin:0 0 10px">');
+  return `<div style="${FONT}">${h}</div>`;
 }

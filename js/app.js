@@ -2,7 +2,7 @@
 // returned changes are applied to the store. The same code runs in ?demo and live.
 
 import { STATUSES, SBY, ORDER, TYPES, isHidden, isOpen, parseJira, ts, actorLabel, isAdam, CLOSED_BY, safeHref, PROJECT_KEY_RE, JIRA_KEY_RE, NEW_JIRA_COLOUR, jiraProjectKey, friendlyError, projLabel, clientOS, pathKind, launchFolder, claudeLink, claudeCommand } from './model.js';
-import { esc, renderMarkdown } from './markdown.js';
+import { esc, renderMarkdown, emailHtml, hasTable } from './markdown.js';
 import {
   handoff, sicon, parentIcon, bugMark, I_ALL, I_ARCH, I_SKILLS, I_BELL, I_COLLAPSE, I_EXPAND, I_SEARCH, I_PLUS, I_COPY, I_LINK,
   I_UP, I_DOWN, I_CARET, CHEV, I_MORE, I_CLOSE, I_SEND, I_SUN, I_MOON, I_MONITOR, I_GRID, I_SIGNOUT, I_LISTV, I_BOARDV, I_MENU,
@@ -253,7 +253,7 @@ function row(t, o = {}) {
   const par = o.showParent && t.parent_id ? D.tby.get(t.parent_id) : null;
   return `<div class="row${sel}" data-open="${t.id}" tabindex="0" role="button" aria-label="${esc(disp(t) + ' ' + t.title)}">
     ${sicon(t.status)}<span class="r-id">${esc(disp(t))}</span>
-    <span class="r-t${o.dimStatus ? ' dim' : ''}">${titleHtml(t)}<span class="r-sub"><span class="mono">${esc(disp(t))}</span>${inP && !par ? '' : par ? `<span>Phase of ${esc(disp(par))}</span>` : `${sq(p.colour)}<span>${esc(p.name)}</span>`}</span></span>
+    <span class="r-t${o.dimStatus ? ' dim' : ''}">${titleHtml(t)}${t.status === 'waiting' && t.need ? `<span class="r-need">${esc(t.need)}</span>` : ''}<span class="r-sub"><span class="mono">${esc(disp(t))}</span>${inP && !par ? '' : par ? `<span>Phase of ${esc(disp(par))}</span>` : `${sq(p.colour)}<span>${esc(p.name)}</span>`}</span></span>
     <span class="meta">${meta}</span></div>`;
 }
 function rowsHtml(list, o) { return list.map((t) => row(t, o)).join('<div class="hair"></div>'); }
@@ -270,24 +270,6 @@ function parentBlock(t, kids) {
     <span class="r-t">${titleHtml(t)} <span class="pc">· ${all.length} phase${all.length === 1 ? '' : 's'}</span><span class="r-sub"><span class="mono">${esc(disp(t))}</span>${inP ? '' : `${sq(p.colour)}<span>${esc(p.name)}</span>`}</span></span>
     <span class="meta"><button class="ib" data-expand="${t.id}" aria-expanded="${open}" aria-label="${open ? 'Hide' : 'Show'} phases" style="width:24px;height:24px">${open ? I_DOWN : CHEV}</button><span class="prog"><span class="bar4"><i style="width:${Math.round((done / all.length) * 100)}%"></i></span><span class="mono">${done}/${all.length}</span></span>${inP ? '' : chip(p)}</span></div>${body}`;
 }
-function waitingSection(list) {
-  if (!list.length) return '';
-  const asRows = !!st.openId && wide();
-  const card = (t) => {
-    const p = proj(t);
-    const par = t.parent_id ? D.tby.get(t.parent_id) : null;
-    const ref = refOf(t);
-    return `<article class="wcard" data-open="${t.id}" tabindex="0" role="button" aria-label="${esc(disp(t) + ' ' + t.title)}">
-      <div class="top">${chip(p)}<span class="id">${esc(disp(t))}</span><span class="w">${ago(t.updated_at)}</span></div>
-      <div class="t">${titleHtml(t)}</div>
-      <p class="need">${esc(t.need)}</p>
-      <div class="wact"><button class="btn ink" data-did="${t.id}" ${st.readOnly ? 'disabled' : ''}>I've done this</button><button class="btn ghost" data-chg="${t.id}" ${st.readOnly ? 'disabled' : ''}>Change</button><span class="ref ${par ? '' : 'mono'}">${par ? 'Phase of ' + esc(disp(par)) : esc(ref)}</span></div>
-    </article>`;
-  };
-  list.forEach((t) => st.order.push(t.id));
-  return `<section aria-labelledby="w-h"><div class="gh wait" id="w-h">${sicon('waiting')}Waiting for me<span class="c">${list.length}</span></div>
-    ${asRows ? `<div class="rows">${rowsHtml(list, {})}</div>` : `<div class="wgrid" id="wgrid">${list.map(card).join('')}</div>${list.length > 1 ? `<div class="wdots" aria-hidden="true">${list.map((_, i) => `<i class="${i ? '' : 'on'}"></i>`).join('')}</div>` : ''}`}</section>`;
-}
 function renderList(rows) {
   st.order = [];
   if (!rows.length) {
@@ -295,23 +277,19 @@ function renderList(rows) {
     return `<div class="empty">${msg}</div>`;
   }
   const flat = st.nav === 'archived';
-  const waiting = flat ? [] : rows.filter((t) => t.status === 'waiting' && !isParent(t)).sort((a, b) => ts(b.updated_at) - ts(a.updated_at));
-  let out = waitingSection(waiting);
-  // Top-level entries: a phase sits under its parent, unless the parent itself is waiting
-  // (then its phases show in their own groups, and the waiting one as a card).
+  // Top-level entries: a phase sits under its parent, in the parent's group. The parent's status is
+  // rolled up from its phases, so a parent with a waiting phase is itself in Waiting for me.
   const top = new Map();
   for (const t of rows) {
-    if (waiting.includes(t)) continue;
     const par = !flat && t.parent_id ? D.tby.get(t.parent_id) : null;
-    if (par && par.status !== 'waiting') {
+    if (par) {
       if (!top.has(par.id)) top.set(par.id, { t: par, kids: [] });
       top.get(par.id).kids.push(t);
     } else if (isParent(t) && !flat) {
-      if (t.status === 'waiting') continue;
       if (!top.has(t.id)) top.set(t.id, { t, kids: [] });
     } else top.set(t.id, { t, kids: null });
   }
-  out += ORDER.filter((s) => s !== 'waiting' || flat).map((s) => {
+  const out = ORDER.map((s) => {
     const g = [...top.values()].filter((x) => x.t.status === s).sort((a, b) => when(b.t) - when(a.t));
     if (!g.length) return '';
     const closed = !!st.collapsed[s] && !flat;
@@ -325,7 +303,7 @@ function renderList(rows) {
         return sep + row(x.t, { showParent: !!x.t.parent_id });
       }).join('') + '</div>';
     }
-    return `<section><button class="gh" data-collapse="${s}" aria-expanded="${!closed}">${sicon(s)}<span>${SBY[s].name}</span><span class="c">${n}</span>${CHEV}</button>${body}</section>`;
+    return `<section><button class="gh${s === 'waiting' ? ' wait' : ''}" data-collapse="${s}" aria-expanded="${!closed}">${sicon(s)}<span>${SBY[s].name}</span><span class="c">${n}</span>${CHEV}</button>${body}</section>`;
   }).join('');
   return `<div class="lv">${out}</div>`;
 }
@@ -373,27 +351,12 @@ function render() {
   const p = st.nav.startsWith('p:') ? D.projects.find((x) => x.key === st.nav.slice(2)) : null;
   $('vsq').innerHTML = p ? sq(p.colour) : '';
   $('vcount').textContent = st.nav === 'archived' ? rows.filter((t) => !isParent(t)).length : openCount(rows);
-  const keepX = $('wgrid')?.scrollLeft || 0;
   $('out').innerHTML = st.view === 'list' ? renderList(rows) : renderBoard(rows);
-  if ($('wgrid') && keepX) $('wgrid').scrollLeft = keepX;
-  bindCarousel();
   $('newbtn').disabled = st.readOnly;
   $('fab').disabled = st.readOnly;
   $('mavatar').innerHTML = `<span class="av">${esc(initials((st.user || {}).name || (isDemo() ? 'Demo' : '')))}</span>`;
   if (st.openId) renderDrawer();
 }
-// The phone's waiting carousel: the active dot follows the card in view.
-function bindCarousel() {
-  const g = $('wgrid');
-  const dots = document.querySelectorAll('.wdots i');
-  if (!g || !dots.length) return;
-  g.onscroll = () => {
-    const w = g.firstElementChild?.getBoundingClientRect().width || 300;
-    const i = Math.min(dots.length - 1, Math.round(g.scrollLeft / (w + 10)));
-    dots.forEach((d, k) => d.classList.toggle('on', k === i));
-  };
-}
-
 /* ---------- toast + dialogs ---------- */
 
 function toast(msg, action) {
@@ -1349,7 +1312,7 @@ function launchPlan(x) {
 function launchRow(x) {
   const L = launchPlan(x);
   if (!L.folder) return THIS_OS ? '<div class="launch"><span class="where sub">No folder on this computer yet: start the first session from the folder, using the kickoff line.</span></div>' : '';
-  return `<div class="launch">${L.canOpen ? `<a class="btn primary" id="d-open" href="${esc(claudeLink(L.folder, kickoff(x)))}">${I_TERM}Open in Claude Code</a>` : ''}<span class="where" title="${esc(L.folder)}"><span class="sub">in</span> <span class="mono">${esc(L.folder)}</span></span><button class="btn ghost" id="d-cmd" data-cmd="${esc(claudeCommand(L.folder, kickoff(x), L.os))}">${I_COPY}Copy command</button></div>`;
+  return `<div class="launch">${L.canOpen ? `<a class="btn primary" id="d-open" href="${esc(claudeLink(L.folder, kickoff(x)))}">${I_TERM}Open in Claude Code</a>` : ''}<span class="where" title="${esc(L.folder)}"><span class="sub">in</span> <span class="mono">${esc(L.folder)}</span></span><button class="btn ghost" id="d-cmd" data-cmd="${esc(claudeCommand(L.folder, kickoff(x), L.os, disp(x)))}">${I_COPY}Copy command</button></div>`;
 }
 function ticketUrl(t) {
   return location.origin + location.pathname + '?' + (isDemo() ? 'demo&' : '') + 't=' + encodeURIComponent(disp(t));
@@ -1510,7 +1473,7 @@ function renderDrawer(fresh = false) {
   on('d-note', 'onkeydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); sendNote(x, $('d-note').value.trim()); } });
   on('d-copy', 'onclick', () => copy($('d-kick').textContent, 'Kickoff copied', $('d-kick')));
   on('d-cmd', 'onclick', (e) => copy(e.currentTarget.dataset.cmd, 'Command copied'));
-  on('d-open', 'onclick', () => toast('Opening Claude Code. Press Enter in the new terminal to start.'));
+  on('d-open', 'onclick', () => toast('Opening Claude Code. Press Enter in the new terminal to start. Remote Control comes on if "Enable Remote Control for all sessions" is on in /config.'));
   host.querySelectorAll('[data-copy]').forEach((b) => (b.onclick = () => copy(b.dataset.copy, 'Path copied')));
   host.querySelectorAll('.drawer [data-open], .drawer [data-goto]').forEach((b) => (b.onclick = () => openTicket(b.dataset.open || b.dataset.goto)));
   host.querySelectorAll('[data-close]').forEach((b) => (b.onclick = closeDrawer));
@@ -1638,7 +1601,7 @@ function openDraft(t) {
           <div class="seg" role="group" aria-label="Reader">${Object.entries(DRAFT_AUD).map(([a, d]) => `<button aria-pressed="${aud === a}" data-aud="${a}">${d.label}</button>`).join('')}</div><span class="hint">${A.hint}</span></div>
         ${has ? `${kind === 'email' ? `<div class="field"><label class="lbl" for="dr-subj">Subject</label><div class="subj"><input id="dr-subj" value="${esc(subject)}"><button class="btn" id="dr-subj-copy">${I_COPY}Copy</button></div></div>` : ''}
         <div class="field"><label class="lbl" for="dr-msg">Message</label><textarea id="dr-msg">${esc(text[`${aud}:${kind}`])}</textarea></div>
-        <p class="note">Written from the ticket's ${aud === 'tech' ? 'technical' : 'plain-English'} summary, which Claude keeps up to date in your voice at each <code>/close</code>. Edit freely before copying; nothing is saved or sent.</p>`
+        <p class="note">Written from the ticket's ${aud === 'tech' ? 'technical' : 'plain-English'} summary, which Claude keeps up to date in your voice at each <code>/close</code>. Edit freely before copying; nothing is saved or sent. Copy keeps the formatting, so tables paste as tables in Outlook and Teams.</p>`
         : `<div class="nosum">No ${aud === 'tech' ? 'technical' : 'plain-English'} summary yet. Ask Claude to run <code>${A.cmd} --key ${esc(t.auto_key)}</code> or <code>/close</code> on this ticket.</div>`}
       </div>
       <div class="dlg-f"><span class="spacer"></span><button class="btn ghost" data-cancel>Cancel</button><button class="btn primary" id="dr-copy" ${has ? '' : 'disabled'}>${I_COPY}Copy message</button></div>
@@ -1648,7 +1611,7 @@ function openDraft(t) {
     host.querySelectorAll('[data-kind]').forEach((b) => (b.onclick = () => { keepEdits(); kind = b.dataset.kind; draw(); host.querySelector(`[data-kind="${kind}"]`).focus(); }));
     host.querySelectorAll('[data-aud]').forEach((b) => (b.onclick = () => { keepEdits(); aud = b.dataset.aud; draw(); host.querySelector(`[data-aud="${aud}"]`).focus(); }));
     if ($('dr-subj-copy')) $('dr-subj-copy').onclick = () => copy($('dr-subj').value, 'Subject copied');
-    $('dr-copy').onclick = () => { keepEdits(); copy(text[`${aud}:${kind}`], kind === 'email' ? 'Email copied' : 'Teams message copied'); };
+    $('dr-copy').onclick = () => { keepEdits(); copyRich(text[`${aud}:${kind}`], kind === 'email' ? 'Email copied' : 'Teams message copied'); };
   };
   const keepEdits = () => {
     if ($('dr-msg')) text[`${aud}:${kind}`] = $('dr-msg').value;
@@ -1661,6 +1624,17 @@ function openDraft(t) {
 /* ---------- projects and groups ---------- */
 
 let pgEdit = null; // { kind: 'project'|'group', id }
+// A project moved into a group made for one kind (the Jira group, the Apps group) takes that kind,
+// so a new project dragged into Jira can link Jira issues. A Jira project with linked tickets stays Jira.
+function kindPatch(p, gid) {
+  const k = D.gby.get(gid)?.default_kind;
+  if (!k || k === p.kind || p.key === INBOX) return {};
+  if (k === 'app' && store.rows('tickets').some((t) => t.project_id === p.id && (t.jira_key || t.jira_url))) return {};
+  return { kind: k };
+}
+function kindToast(p, kind) {
+  toast(kind === 'jira' ? `${p.key} is now a Jira project: its tickets can link a Jira issue, and their IDs are ${p.key}-R1, ${p.key}-R2…` : `${p.key} is now an app project: its tickets' IDs are ${p.key}-1, ${p.key}-2…`);
+}
 function openProjects() {
   closePop();
   const back = document.activeElement;
@@ -1678,7 +1652,7 @@ function openProjects() {
         <span class="key">${esc(p.key)}</span>
         ${editing ? `<div class="nmw"><input id="pg-name" value="${esc(p.name === p.key ? '' : p.name)}" placeholder="${esc(p.key)}" aria-label="Name for ${esc(p.key)}"><div class="prev" id="pg-prev">Shows as <b>${esc(projLabel(p))}</b></div></div>`
           : `<button class="nm" data-rename="${esc(p.id)}" title="Rename">${esc(p.name)}</button>`}
-        ${p.key === INBOX ? '<span class="last">Always last</span>' : `<select data-group="${esc(p.id)}" aria-label="Group for ${esc(p.key)}">${groupOpts(p)}</select>`}
+        ${p.key === INBOX ? '<span class="last">Always last</span>' : `<select class="kind" data-kind="${esc(p.id)}" aria-label="Kind of ${esc(p.key)}" title="App projects are your apps; Jira projects' tickets can link a Jira issue"><option value="app" ${p.kind === 'app' ? 'selected' : ''}>App</option><option value="jira" ${p.kind === 'jira' ? 'selected' : ''}>Jira</option></select><select data-group="${esc(p.id)}" aria-label="Group for ${esc(p.key)}">${groupOpts(p)}</select>`}
       </div>`;
     };
     const gsec = (g) => {
@@ -1693,7 +1667,7 @@ function openProjects() {
     };
     const rest = projects.filter((p) => p.key === INBOX || !p.group_id || !D.gby.has(p.group_id));
     host.innerHTML = `<div class="scrim" data-cancel style="z-index:40"></div><div class="dlg" role="dialog" aria-modal="true" aria-labelledby="pg-h">
-      <div class="dlg-h"><div><h2 id="pg-h">Projects and groups</h2><div class="sub">Drag to reorder. Groups are how the rail is arranged; a project's kind (Jira or app) doesn't change.</div></div><button class="ib x" data-cancel aria-label="Close">${I_CLOSE}</button></div>
+      <div class="dlg-h"><div><h2 id="pg-h">Projects and groups</h2><div class="sub">Drag to reorder. A project moved into the Jira or Apps group takes that kind; a Jira project's tickets can link a Jira issue.</div></div><button class="ib x" data-cancel aria-label="Close">${I_CLOSE}</button></div>
       <div class="dlg-b" id="pg-body">${D.groups.map(gsec).join('')}${rest.length ? `<section class="pg">${rest.map(prow).join('')}</section>` : ''}
         <button class="newgrp" id="pg-newgrp" ${st.readOnly ? 'disabled' : ''}>${I_PLUS}New group</button></div>
       <div class="dlg-f"><button class="linkbtn" id="pg-newproj" ${st.readOnly ? 'disabled' : ''}>+ New project</button><span class="spacer"></span><button class="btn ink" data-cancel>Done</button></div>
@@ -1703,9 +1677,17 @@ function openProjects() {
     dlg.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !pgEdit) { e.stopPropagation(); close(); } });
     const write = async (fn) => { const ch = await run(fn); draw(); return ch; };
     host.querySelectorAll('[data-colour]').forEach((inp) => (inp.onchange = () => write(() => adapter.updateProject(inp.dataset.colour, { colour: inp.value.toUpperCase() }))));
-    host.querySelectorAll('[data-group]').forEach((sel) => (sel.onchange = () => {
-      const max = Math.max(0, ...store.rows('projects').filter((p) => p.group_id === sel.value).map((p) => p.sort ?? 0));
-      write(() => adapter.updateProject(sel.dataset.group, { group_id: sel.value, sort: max + 10 }));
+    host.querySelectorAll('[data-group]').forEach((sel) => (sel.onchange = async () => {
+      const p = D.pby.get(sel.dataset.group);
+      const max = Math.max(0, ...store.rows('projects').filter((q) => q.group_id === sel.value).map((q) => q.sort ?? 0));
+      const kp = kindPatch(p, sel.value);
+      const ch = await write(() => adapter.updateProject(p.id, { group_id: sel.value, sort: max + 10, ...kp }));
+      if (ch && kp.kind) kindToast(p, kp.kind);
+    }));
+    host.querySelectorAll('[data-kind]').forEach((sel) => (sel.onchange = async () => {
+      const p = D.pby.get(sel.dataset.kind);
+      const ch = await write(() => adapter.updateProject(p.id, { kind: sel.value }));
+      if (ch) kindToast(p, sel.value);
     }));
     host.querySelectorAll('[data-rename]').forEach((b) => (b.onclick = () => { if (st.readOnly) return; pgEdit = { kind: 'project', id: b.dataset.rename }; draw(); $('pg-name').focus(); }));
     host.querySelectorAll('[data-grename]').forEach((b) => (b.onclick = () => { if (st.readOnly) return; pgEdit = { kind: 'group', id: b.dataset.grename }; draw(); $('pg-gname').focus(); $('pg-gname').select(); }));
@@ -1819,27 +1801,43 @@ function bindProjectDrag(host, write) {
     const list = store.rows('projects').filter((p) => p.group_id === gid && p.id !== d.id && p.key !== INBOX).sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0));
     const at = pr ? list.findIndex((p) => p.id === pr.dataset.pid) : list.length;
     list.splice(at < 0 ? list.length : at, 0, D.pby.get(d.id));
-    await write(async () => {
-      const ch = [];
+    const moved = D.pby.get(d.id);
+    const kp = moved.group_id !== gid ? kindPatch(moved, gid) : {};
+    const ch = await write(async () => {
+      const out = [];
       for (const [k, p] of list.entries()) {
-        const patch = {};
+        const patch = p.id === moved.id ? { ...kp } : {};
         if ((p.sort ?? 0) !== (k + 1) * 10) patch.sort = (k + 1) * 10;
         if (p.group_id !== gid) patch.group_id = gid;
-        if (Object.keys(patch).length) ch.push(...(await adapter.updateProject(p.id, patch)));
+        if (Object.keys(patch).length) out.push(...(await adapter.updateProject(p.id, patch)));
       }
-      return ch;
+      return out;
     });
+    if (ch && kp.kind) kindToast(moved, kp.kind);
   };
 }
 
 // A code block's Copy button says "Copied" for a moment; the toast says what was copied.
 function copyCode(btn, text, msg) {
-  copy(text, msg, btn.classList.contains('md-cp') ? btn.parentElement.querySelector('code') : btn);
+  // A block holding a markdown table (an email draft in the steps) is copied rich, so it pastes as a table.
+  (hasTable(text) ? copyRich : copy)(text, msg, btn.classList.contains('md-cp') ? btn.parentElement.querySelector('code') : btn);
   btn.classList.add('done');
   const label = btn.querySelector('span');
   if (label) label.textContent = 'Copied';
   clearTimeout(btn._t);
   btn._t = setTimeout(() => { btn.classList.remove('done'); if (label) label.textContent = 'Copy'; }, 1600);
+}
+
+// Rich copy: the markdown as HTML (tables become real tables in Outlook and Teams) alongside the
+// plain text, which a terminal or a plain-text field takes. Falls back to plain text.
+function copyRich(text, msg, selectEl) {
+  if (window.ClipboardItem && navigator.clipboard?.write) {
+    const item = new ClipboardItem({
+      'text/plain': new Blob([text], { type: 'text/plain' }),
+      'text/html': new Blob([emailHtml(text)], { type: 'text/html' }),
+    });
+    navigator.clipboard.write([item]).then(() => toast(msg), () => copy(text, msg, selectEl));
+  } else copy(text, msg, selectEl);
 }
 
 function copy(text, msg, selectEl) {
@@ -1906,10 +1904,6 @@ function bindShell() {
     if (t.closest('#railsearch') || t.closest('#msearch')) { openSearch(); return; }
     if (t.closest('#railtoggle')) { setRail(!st.rail); return; }
     if (t.closest('[data-editgroups]')) { st.sideOpen = false; render(); openProjects(); return; }
-    const did = t.closest('[data-did]');
-    if (did) { const x = D.tby.get(did.dataset.did); if (x) didThis(x); return; }
-    const chg = t.closest('[data-chg]');
-    if (chg) { const x = D.tby.get(chg.dataset.chg); if (x) changeNeed(x); return; }
     const ni = t.closest('[data-newin]');
     if (ni) { newTicket(ni.dataset.newin); return; }
     if (t.closest('.drawer')) return;
@@ -2236,8 +2230,43 @@ bindShell();
 bindPullToRefresh();
 boot();
 
+/* ---------- new version ---------- */
+// A deploy installs a new service worker, which waits (sw.js doesn't skipWaiting on install). The bar
+// offers Update: the waiting worker is told to take over, and the page reloads on controllerchange.
+// Only a reload the bar asked for: the first install also fires controllerchange (clients.claim).
+let updating = false;
+function showUpdate(reg) {
+  if (document.querySelector('.updbar') || !navigator.serviceWorker.controller) return;
+  const el = document.createElement('div');
+  el.className = 'updbar';
+  el.setAttribute('role', 'status');
+  el.innerHTML = '<span>A new version of Relay is ready.</span><button class="btn primary">Update</button>';
+  const b = el.querySelector('button');
+  b.onclick = () => {
+    if (!reg.waiting) { location.reload(); return; }
+    updating = true;
+    b.disabled = true;
+    b.textContent = 'Updating…';
+    reg.waiting.postMessage({ type: 'relay:skip-waiting' });
+  };
+  document.body.append(el);
+}
+// Checks for a new version on load, every hour, and when the app comes back to the front
+// (at most every 10 minutes): an installed app can stay open for days.
+function watchUpdates(reg) {
+  if (reg.waiting) showUpdate(reg);
+  reg.addEventListener('updatefound', () => {
+    const nw = reg.installing;
+    nw?.addEventListener('statechange', () => { if (nw.state === 'installed') showUpdate(reg); });
+  });
+  let last = Date.now();
+  const check = () => { last = Date.now(); reg.update().catch(() => {}); };
+  setInterval(check, 3600e3);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - last > 600e3) check(); });
+}
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('./sw.js', { scope: './' }).catch((e) => console.warn('[relay] service worker not registered:', e?.message));
+  navigator.serviceWorker.register('./sw.js', { scope: './' }).then(watchUpdates).catch((e) => console.warn('[relay] service worker not registered:', e?.message));
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (updating) location.reload(); });
 }
 
 if (isDemo()) window.__relay = { store, adapter, st, render };

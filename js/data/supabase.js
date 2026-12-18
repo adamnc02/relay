@@ -198,11 +198,17 @@ export function createSupabaseAdapter() {
       );
     },
 
-    // name, colour, group_id, sort. kind and key never change from the app.
+    // name, colour, group_id, sort, kind. The key never changes from the app. A change of kind
+    // re-keys the project's tickets in the database (projects_rekey), so they are fetched again.
     async updateProject(id, patch) {
       const clean = {};
-      for (const k of ['name', 'colour', 'group_id', 'sort']) if (k in patch) clean[k] = patch[k];
-      return one('projects', 'UPDATE')(await client.from('projects').update(clean).eq('id', id).select().single());
+      for (const k of ['name', 'colour', 'group_id', 'sort', 'kind']) if (k in patch) clean[k] = patch[k];
+      const changes = one('projects', 'UPDATE')(await client.from('projects').update(clean).eq('id', id).select().single());
+      if ('kind' in clean) {
+        const { data, error } = await client.from('tickets').select('*').eq('project_id', id);
+        if (!error) data.forEach((row) => changes.push({ table: 'tickets', type: 'UPDATE', row }));
+      }
+      return changes;
     },
 
     async insertGroup(f) {
